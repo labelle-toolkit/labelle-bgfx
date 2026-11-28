@@ -256,11 +256,12 @@ const imgui = if (gui_enabled) struct {
     // char + key callbacks (event-driven, not polled in `forwardGuiInput`).
     extern fn imgui_bridge_char(codepoint: u32) void;
     extern fn imgui_bridge_key(key: i32, down: bool) void;
-    // The modifier flags a key event carried (GLFW's `mods` bits), sent
-    // just before the key: imgui then has Shift / Ctrl / Alt / Super even
-    // when no modifier key event said so (held before the window had focus,
-    // or a chord from an automation tool, which is the plain key with the
-    // modifier only in its flags).
+    // The modifier flags a key or mouse-button event carried (GLFW's `mods`
+    // bits), sent as the event arrives: imgui then has Shift / Ctrl / Alt /
+    // Super even when no modifier key event said so (held before the window
+    // had focus, or a chord from an automation tool, which is the plain key
+    // with the modifier only in its flags), and lets go of one whose release
+    // never arrived.
     extern fn imgui_bridge_mods(mods: i32) void;
     // True while a text field has focus: the Android shell shows the
     // on-screen keyboard then (`wantsTextInput`).
@@ -714,7 +715,13 @@ fn cursorPosCallback(_: *glfw.Window, x: f64, y: f64) callconv(.c) void {
 /// 2 middle), as `isMouseButtonDown` relies on. It carries no position, so
 /// the cursor event pending when it came is kept with it: a click acts where
 /// it was sent, not where a later move of the same frame went.
-fn mouseButtonCallback(_: *glfw.Window, button: glfw.MouseButton, action: glfw.Action, _: glfw.Mods) callconv(.c) void {
+fn mouseButtonCallback(_: *glfw.Window, button: glfw.MouseButton, action: glfw.Action, mods: glfw.Mods) callconv(.c) void {
+    // The event's modifier flags go to imgui here, not with the button's
+    // replay in `forwardGuiInput`: the key callback forwards as events
+    // arrive, so this keeps the modifiers in step with the keys. It reaches
+    // imgui ahead of the button, so a click with no Shift held is never a
+    // Shift+click because of a Shift that came only as a flag earlier.
+    if (comptime gui_enabled) imgui.imgui_bridge_mods(@as(c_int, @bitCast(mods)));
     const b: c_int = @intFromEnum(button);
     if (b < 0) return;
     switch (action) {
