@@ -312,6 +312,9 @@ var mouse_wheel: f32 = 0;
 // neither of which polling sees (`desktop_pointer.zig`).
 var desktop_pos: desktop_pointer.Pointer = .{};
 var desktop_buttons: desktop_pointer.Buttons(MAX_MOUSE_BUTTONS) = .{};
+// Framebuffer pixels per logical window unit, as of the last `newFrame`: the
+// button events' own positions are logical and scaled when replayed to imgui.
+var desktop_scale: desktop_pointer.Pos = .{ .x = 1, .y = 1 };
 
 // ── Android touch state ─────────────────────────────────────────────
 // On Android there is no GLFW mouse — touch is the pointer. The
@@ -702,13 +705,15 @@ fn cursorPosCallback(_: *glfw.Window, x: f64, y: f64) callconv(.c) void {
 }
 
 /// A button event. GLFW's button numbers are the engine's (0 left, 1 right,
-/// 2 middle), as `isMouseButtonDown` relies on.
+/// 2 middle), as `isMouseButtonDown` relies on. It carries no position, so
+/// the cursor event pending when it came is kept with it: a click acts where
+/// it was sent, not where a later move of the same frame went.
 fn mouseButtonCallback(_: *glfw.Window, button: glfw.MouseButton, action: glfw.Action, _: glfw.Mods) callconv(.c) void {
     const b: c_int = @intFromEnum(button);
     if (b < 0) return;
     switch (action) {
-        .press => desktop_buttons.record(@intCast(b), true),
-        .release => desktop_buttons.record(@intCast(b), false),
+        .press => desktop_buttons.record(@intCast(b), true, desktop_pos.buttonEvent()),
+        .release => desktop_buttons.record(@intCast(b), false, desktop_pos.buttonEvent()),
         .repeat => {},
     }
 }
@@ -840,13 +845,16 @@ pub fn newFrame() void {
         // The polled position is the OS pointer. It is in effect whenever it
         // moves over the window; a position that came as an event while it
         // did not (input a tool sent to the window) is taken as sent
-        // (`desktop_pointer.Pointer`, labelle-engine#938).
+        // (`desktop_pointer.Pointer`, labelle-engine#938). In a frame with a
+        // button event it is where the first one happened; a move after it
+        // is the next frame's.
         const polled = win.getCursorPos();
         const fb = win.getFramebufferSize();
         const ws = win.getSize();
         const pos = desktop_pos.settle(.{ .x = polled[0], .y = polled[1] }, @floatFromInt(ws[0]), @floatFromInt(ws[1]));
         const sx: f64 = if (ws[0] > 0) @as(f64, @floatFromInt(fb[0])) / @as(f64, @floatFromInt(ws[0])) else 1.0;
         const sy: f64 = if (ws[1] > 0) @as(f64, @floatFromInt(fb[1])) / @as(f64, @floatFromInt(ws[1])) else 1.0;
+        desktop_scale = .{ .x = sx, .y = sy };
         mouse_x = @floatCast(pos.x * sx);
         mouse_y = @floatCast(pos.y * sy);
 
@@ -933,13 +941,18 @@ fn forwardGuiInput(x: f32, y: f32) void {
 
     imgui.imgui_bridge_mouse_pos(x, y);
 
-    // Desktop: first this frame's button events in the order they came, so a
-    // press and release between two frames reach imgui as a click (it plays
-    // queued events over the next frames). Then the live level below, which
-    // imgui drops when it repeats the last event, and which still brings a
-    // change that came with no event. Empty on Android and wasm.
+    // Desktop: first this frame's button events in the order they came, each
+    // where it happened, so a press and release between two frames reach
+    // imgui as a click, and two clicks in different places each land in
+    // theirs (it plays queued events over the next frames). Then the live
+    // level below, which imgui drops when it repeats the last event, and
+    // which still brings a change that came with no event. Empty on Android
+    // and wasm.
     for (desktop_buttons.ordered()) |e| {
-        if (e.button < GUI_FORWARDED_BUTTONS) imgui.imgui_bridge_mouse_button(@intCast(e.button), e.down);
+        if (e.button >= GUI_FORWARDED_BUTTONS) continue;
+        const at = desktop_pos.at(e.at);
+        imgui.imgui_bridge_mouse_pos(@floatCast(at.x * desktop_scale.x), @floatCast(at.y * desktop_scale.y));
+        imgui.imgui_bridge_mouse_button(@intCast(e.button), e.down);
     }
 
     var b: u32 = 0;
