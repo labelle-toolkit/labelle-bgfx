@@ -46,13 +46,13 @@ const H: u16 = 64;
 const OVERSHOOT_FACTOR: usize = 2;
 
 pub fn main() !void {
-    var gpa = std.heap.DebugAllocator(.{}){};
+    var gpa: std.heap.SafeAllocator = .init(std.heap.smp_allocator, .{});
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
     var init: bgfx.Init = undefined;
     bgfx.initCtor(&init);
-    init.type = if (@import("builtin").os.tag == .macos) .Metal else .Vulkan; // Vulkan/Metal support headless; OpenGL does not
+    init.type = if (@import("builtin").target.os.tag == .macos) .Metal else .Vulkan; // Vulkan/Metal support headless; OpenGL does not
     init.swapChain.width = 0;
     init.swapChain.height = 0;
     init.reset = bgfx.ResetFlags_None;

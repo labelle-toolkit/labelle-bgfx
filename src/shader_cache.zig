@@ -56,7 +56,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 /// Whether this platform can host the cache (see the header).
-pub const supported = builtin.os.tag != .windows;
+pub const supported = builtin.target.os.tag != .windows;
 
 const log = std.log.scoped(.bgfx_shader_cache);
 
@@ -121,7 +121,7 @@ fn makePath(path: [:0]u8) bool {
         const saved = path[i];
         path[i] = 0;
         defer path[i] = saved;
-        if (std.c.mkdir(path[0..i :0].ptr, 0o700) != 0 and std.c._errno().* != @intFromEnum(std.c.E.EXIST)) return false;
+        if (std.c.mkdir(path[0..i :0].ptr, 0o700) != 0 and std.c._errno().* != @backingInt(std.c.E.EXIST)) return false;
     }
     const dir = std.c.opendir(path.ptr) orelse return false;
     _ = std.c.closedir(dir);
@@ -130,7 +130,7 @@ fn makePath(path: [:0]u8) bool {
 
 /// `<dir>/<id>.bin`.
 fn entryPath(buf: *[max_dir + 64:0]u8, id: u64, suffix: []const u8) [:0]const u8 {
-    return std.fmt.bufPrintZ(buf, "{s}/{x:0>16}{s}", .{ dir_buf[0..dir_len], id, suffix }) catch unreachable;
+    return std.mem.printSentinel(buf, "{s}/{x:0>16}{s}", .{ dir_buf[0..dir_len], id, suffix }, 0) catch unreachable;
 }
 
 /// Temp names are unique per write: this process's id and a counter.
@@ -144,7 +144,7 @@ fn processId() u64 {
 /// `<dir>/<id>.<pid>.<n>.tmp`, for one write in progress.
 fn tempPath(buf: *[max_dir + 64:0]u8, id: u64) [:0]const u8 {
     tmp_counter +%= 1;
-    return std.fmt.bufPrintZ(buf, "{s}/{x:0>16}.{d}.{d}.tmp", .{ dir_buf[0..dir_len], id, processId(), tmp_counter }) catch unreachable;
+    return std.mem.printSentinel(buf, "{s}/{x:0>16}.{d}.{d}.tmp", .{ dir_buf[0..dir_len], id, processId(), tmp_counter }, 0) catch unreachable;
 }
 
 /// The header bgfx's payload of `size` bytes and checksum `crc` is stored under.
@@ -294,7 +294,7 @@ fn writeAll(fd: std.c.fd_t, bytes: []const u8) bool {
 pub fn androidDir(buf: []u8, files_dir: []const u8, fingerprint: []const u8) []const u8 {
     if (files_dir.len == 0 or fingerprint.len == 0) return buf[0..0];
     const key = std.hash.Wyhash.hash(0, fingerprint);
-    return std.fmt.bufPrint(buf, "{s}/bgfx_shader_cache/{x:0>16}", .{ std.mem.trimEnd(u8, files_dir, "/"), key }) catch buf[0..0];
+    return std.mem.print(buf, "{s}/bgfx_shader_cache/{x:0>16}", .{ std.mem.trimEnd(u8, files_dir, "/"), key }) catch buf[0..0];
 }
 
 // ── Platform default ───────────────────────────────────────────────────
@@ -364,7 +364,7 @@ const testing = std.testing;
 
 fn testDir(buf: []u8, name: []const u8) []const u8 {
     const base = std.mem.span(std.c.getenv("TMPDIR") orelse "/tmp");
-    return std.fmt.bufPrint(buf, "{s}/labelle_bgfx_shader_cache_test_{s}_{d}", .{ std.mem.trimEnd(u8, base, "/"), name, processId() }) catch unreachable;
+    return std.mem.print(buf, "{s}/labelle_bgfx_shader_cache_test_{s}_{d}", .{ std.mem.trimEnd(u8, base, "/"), name, processId() }) catch unreachable;
 }
 
 fn removeEntry(id: u64) void {
@@ -453,7 +453,7 @@ test "configure creates missing parents" {
     var dbuf: [256]u8 = undefined;
     const base = testDir(&dbuf, "nested");
     var nbuf: [300]u8 = undefined;
-    const nested = try std.fmt.bufPrint(&nbuf, "{s}/a/b/", .{base});
+    const nested = try std.mem.print(&nbuf, "{s}/a/b/", .{base});
     configure(nested);
     defer configure(null);
     try testing.expect(enabled());
@@ -465,7 +465,7 @@ test "a path that is a regular file leaves the cache off" {
     var dbuf: [256]u8 = undefined;
     const dir = testDir(&dbuf, "notadir");
     var zbuf: [300]u8 = undefined;
-    const path = try std.fmt.bufPrintZ(&zbuf, "{s}", .{dir});
+    const path = try std.mem.printSentinel(&zbuf, "{s}", .{dir}, 0);
     const f = std.c.fopen(path.ptr, "wb").?;
     _ = std.c.fclose(f);
     defer _ = std.c.unlink(path.ptr);
@@ -491,7 +491,7 @@ test "a rewrite replaces the published entry and leaves no temp file behind" {
     try testing.expectEqualStrings("second!", &out);
     // Only the published entry is left in the directory.
     var zbuf: [300]u8 = undefined;
-    const d = std.c.opendir((try std.fmt.bufPrintZ(&zbuf, "{s}", .{directory().?})).ptr).?;
+    const d = std.c.opendir((try std.mem.printSentinel(&zbuf, "{s}", .{directory().?}, 0)).ptr).?;
     defer _ = std.c.closedir(d);
     var names: usize = 0;
     while (std.c.readdir(d)) |ent| {

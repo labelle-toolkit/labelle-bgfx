@@ -24,9 +24,10 @@ const Material = core.backend_contract.Material;
 // before translate-c sees the declarations. This is the SAME shim the
 // sokol backend uses (backends/sokol/src/stb_shim.h), minus the
 // stb_truetype include — bgfx has its own bitmap font.
-pub const stbi = @cImport({
-    @cInclude("stb_shim.h");
-});
+//
+// Zig 0.17 removed `@cImport`: the header is translated by the build
+// (`addStbBindings` in build.zig) and arrives as the `stb_c` module.
+pub const stbi = @import("stb_c");
 
 const Texture = types.Texture;
 pub const TextureFilter = types.TextureFilter;
@@ -82,10 +83,10 @@ pub fn samplerFlags(filter: TextureFilter) u64 {
 
 /// Texture handle storage: maps our Texture.id to bgfx TextureHandle.
 const MAX_TEXTURES = 512;
-var texture_handles: [MAX_TEXTURES]bgfx.TextureHandle = [_]bgfx.TextureHandle{.{ .idx = std.math.maxInt(u16) }} ** MAX_TEXTURES;
+var texture_handles: [MAX_TEXTURES]bgfx.TextureHandle = @splat(.{ .idx = std.math.maxInt(u16) });
 /// Pixel data backing each texture (decoded RGBA8 pixels, owned).
 /// Stored so we can free on unload/shutdown. null means no decoded data.
-var texture_pixel_data: [MAX_TEXTURES]?[]u8 = [_]?[]u8{null} ** MAX_TEXTURES;
+var texture_pixel_data: [MAX_TEXTURES]?[]u8 = @splat(null);
 
 /// Look up the raw bgfx handle backing a pool id (used by `gfx.drawMesh` to
 /// bind a `Texture` returned by `uploadTexture`/`createTexture2D` — e.g. a Spine
@@ -123,7 +124,7 @@ fn findFreeTextureSlot() ?u32 {
 pub fn destroyAllTextures() void {
     for (0..MAX_TEXTURES) |i| {
         if (texture_handles[i].idx != std.math.maxInt(u16)) {
-            @import("shader_material.zig").invalidateTexture(@enumFromInt(i));
+            @import("shader_material.zig").invalidateTexture(@fromBackingInt(@intCast(i)));
             bgfx.destroyTexture(texture_handles[i]);
             texture_handles[i] = .{ .idx = std.math.maxInt(u16) };
         }
@@ -275,7 +276,7 @@ pub fn uploadTextureFiltered(decoded: DecodedImage, filter: TextureFilter) !Text
     // already taken its own copy, so we leave the slot null here.
     texture_pixel_data[id] = null;
 
-    return .{ .id = @enumFromInt(id), .width = @intCast(decoded.width), .height = @intCast(decoded.height) };
+    return .{ .id = @fromBackingInt(@intCast(id)), .width = @intCast(decoded.width), .height = @intCast(decoded.height) };
 }
 
 // ── Dynamic textures (runtime-updated pixels) ───────────────────────────────
@@ -311,7 +312,7 @@ pub fn createDynamicTexture(width: u32, height: u32) !Texture {
 
     texture_handles[id] = handle;
     texture_pixel_data[id] = null;
-    return .{ .id = @enumFromInt(id), .width = @intCast(width), .height = @intCast(height) };
+    return .{ .id = @fromBackingInt(@intCast(id)), .width = @intCast(width), .height = @intCast(height) };
 }
 
 /// Re-upload a full RGBA8 frame to a dynamic texture created by
@@ -382,7 +383,7 @@ fn runtimeSupport(fmt: bgfx.TextureFormat) astc.Support {
     const raw = bgfx.getCaps();
     if (raw == null) return .none;
     const caps: *const bgfx.Caps = @ptrCast(raw);
-    const index: usize = @intCast(@intFromEnum(fmt));
+    const index: usize = @intCast(@backingInt(fmt));
     return astc.support(caps.formats[index]);
 }
 
@@ -441,7 +442,7 @@ pub fn uploadCompressed(data: []const u8) !Texture {
         .emulated_only, .none => |why| {
             // Once per format: callers retry failed loads (a loading scene
             // re-requests every frame), and the reason never changes.
-            const bit = @as(u128, 1) << @intCast(@intFromEnum(info.fmt));
+            const bit = @as(u128, 1) << @intCast(@backingInt(info.fmt));
             if (refused_formats & bit == 0) {
                 // No ASTC at all (a desktop GPU, or a browser without
                 // WEBGL_compressed_texture_astc) needs a different fix than
@@ -479,7 +480,7 @@ pub fn uploadCompressed(data: []const u8) !Texture {
     if (handle.idx == std.math.maxInt(u16)) return error.LoadFailed;
     texture_handles[id] = handle;
     texture_pixel_data[id] = null;
-    return .{ .id = @enumFromInt(id), .width = @intCast(info.width), .height = @intCast(info.height) };
+    return .{ .id = @fromBackingInt(@intCast(id)), .width = @intCast(info.width), .height = @intCast(info.height) };
 }
 
 pub fn unloadTexture(texture: Texture) void {
@@ -832,7 +833,7 @@ fn createPlaneR8(w: u32, h: u32) !Texture {
     if (handle.idx == std.math.maxInt(u16)) return error.LoadFailed;
     texture_handles[id] = handle;
     texture_pixel_data[id] = null;
-    return .{ .id = @enumFromInt(id), .width = @intCast(w), .height = @intCast(h) };
+    return .{ .id = @fromBackingInt(@intCast(id)), .width = @intCast(w), .height = @intCast(h) };
 }
 
 /// Create the Y (full-res) + U/V (half-res) R8 plane textures for a `width`×

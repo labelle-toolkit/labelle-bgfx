@@ -1066,7 +1066,7 @@ pub fn captureHeadless(path: [:0]const u8) bool {
 
     // 18-byte TGA header: uncompressed true-color (2), matching dims, 32bpp,
     // descriptor 0x28 = top-down origin + 8 alpha bits.
-    var hdr = [_]u8{0} ** 18;
+    var hdr: [18]u8 = @splat(0);
     hdr[2] = 2;
     hdr[12] = @truncate(w);
     hdr[13] = @truncate(w >> 8);
@@ -1485,7 +1485,7 @@ var last_frame_ns: i128 = 0;
 // Windows game exe (Cursor Bugbot flagged this; `std.time.Timer`/`Instant`
 // aren't available in Zig 0.16 to replace it).
 fn monotonicNs() i128 {
-    switch (builtin.os.tag) {
+    switch (builtin.target.os.tag) {
         .windows => {
             const k32 = struct {
                 extern "kernel32" fn QueryPerformanceCounter(c: *u64) callconv(.winapi) c_int;
@@ -1503,7 +1503,7 @@ fn monotonicNs() i128 {
             const libc = struct {
                 extern "c" fn clock_gettime(clk: c_int, tp: *Timespec) c_int;
             };
-            const clk_id: c_int = switch (builtin.os.tag) {
+            const clk_id: c_int = switch (builtin.target.os.tag) {
                 .macos, .ios, .watchos, .tvos => 6, // _CLOCK_MONOTONIC
                 else => 1, // CLOCK_MONOTONIC (Linux/Android)
             };
@@ -2276,8 +2276,8 @@ test "window icon: setters are a quiet no-op with no window (every target)" {
     // game down. On macOS/Android/wasm the comptime gate folds them to nothing.
     try testing.expect(glfw_window == null);
     setWindowIconPng("not a png");
-    setWindowIconRgba(2, 2, &[_]u8{0} ** 16);
-    setWindowIconRgba(4, 4, &[_]u8{0} ** 4); // short buffer: rejected, not read past
+    setWindowIconRgba(2, 2, &@as([16]u8, @splat(0)));
+    setWindowIconRgba(4, 4, &@as([4]u8, @splat(0))); // short buffer: rejected, not read past
 }
 
 test "window icon: the embedded PNG fixture decodes and yields 32 + 16 frames" {

@@ -41,7 +41,7 @@ extern "c" fn system(command: [*:0]const u8) c_int;
 /// ABI, not just `-msvc`: mingw-w64 exports `_popen`/`_pclose` from msvcrt as
 /// well (its `popen` is the alias, not the other way round), so one branch is
 /// correct for `windows-gnu` and `windows-msvc` alike.
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 const popen = @extern(*const fn (command: [*:0]const u8, mode: [*:0]const u8) callconv(.c) ?*anyopaque, .{
     .name = if (is_windows) "_popen" else "popen",
     .library_name = "c",
@@ -57,7 +57,7 @@ const pclose = @extern(*const fn (stream: *anyopaque) callconv(.c) c_int, .{
 /// On POSIX there is no text/binary distinction — `"r"` is already binary — and
 /// `popen` validates the mode string, so macOS/BSD libc reject a `"b"` with
 /// EINVAL. Hence `"rb"` on Windows, `"r"` on POSIX (labelle-bgfx#29).
-const binary_read_mode: [*:0]const u8 = if (builtin.os.tag == .windows) "rb" else "r";
+const binary_read_mode: [*:0]const u8 = if (builtin.target.os.tag == .windows) "rb" else "r";
 
 /// Quote a path for safe interpolation into the command string libc
 /// `popen`/`system` hand to the platform shell, so paths with spaces (or shell
@@ -82,7 +82,7 @@ const binary_read_mode: [*:0]const u8 = if (builtin.os.tag == .windows) "rb" els
 fn shellQuote(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(allocator);
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         try buf.append(allocator, '"');
         var trailing_backslashes: usize = 0;
         for (path) |c| {
@@ -118,7 +118,7 @@ pub const Info = struct { w: u32, h: u32, fps: f32 };
 pub fn probe(allocator: std.mem.Allocator, path: []const u8) ?Info {
     const qpath = shellQuote(allocator, path) catch return null;
     defer allocator.free(qpath);
-    const cmd = std.fmt.allocPrintSentinel(allocator, "ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate " ++
+    const cmd = allocator.printSentinel("ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate " ++
         "-of csv=p=0:s=x {s}", .{qpath}, 0) catch return null;
     defer allocator.free(cmd);
     const stream = popen(cmd.ptr, "r") orelse return null;
@@ -167,7 +167,7 @@ pub const VideoDecoder = struct {
     /// non-zero (127 from `sh`). Output is redirected away so the probe is
     /// silent on a normal run.
     pub fn ffmpegAvailable() bool {
-        const version_cmd: [*:0]const u8 = if (builtin.os.tag == .windows)
+        const version_cmd: [*:0]const u8 = if (builtin.target.os.tag == .windows)
             "ffmpeg -version >NUL 2>&1"
         else
             "ffmpeg -version >/dev/null 2>&1";
@@ -179,7 +179,7 @@ pub const VideoDecoder = struct {
     pub fn generateTestClip(allocator: std.mem.Allocator, path: []const u8, w: u32, h: u32) !void {
         const qpath = try shellQuote(allocator, path);
         defer allocator.free(qpath);
-        const cmd = try std.fmt.allocPrintSentinel(allocator, "ffmpeg -hide_banner -loglevel error -y " ++
+        const cmd = try allocator.printSentinel("ffmpeg -hide_banner -loglevel error -y " ++
             "-f lavfi -i testsrc2=duration=6:size={d}x{d}:rate=24 " ++
             "-f lavfi -i sine=frequency=440:duration=6 " ++
             "-c:v libx264 -pix_fmt yuv420p -c:a aac -shortest {s}", .{ w, h, qpath }, 0);
@@ -196,7 +196,7 @@ pub const VideoDecoder = struct {
         defer allocator.free(qclip);
         const qwav = try shellQuote(allocator, wav_path);
         defer allocator.free(qwav);
-        const cmd = try std.fmt.allocPrintSentinel(allocator, "ffmpeg -hide_banner -loglevel error -y -i {s} " ++
+        const cmd = try allocator.printSentinel("ffmpeg -hide_banner -loglevel error -y -i {s} " ++
             "-vn -ar 48000 -ac 2 -c:a pcm_s16le {s}", .{ qclip, qwav }, 0);
         defer allocator.free(cmd);
         if (system(cmd.ptr) != 0) return error.FfmpegAudioExtractFailed;
@@ -210,7 +210,7 @@ pub const VideoDecoder = struct {
     pub fn decodeAudioPcm(allocator: std.mem.Allocator, path: []const u8) ?[]i16 {
         const qpath = shellQuote(allocator, path) catch return null;
         defer allocator.free(qpath);
-        const cmd = std.fmt.allocPrintSentinel(allocator, "ffmpeg -hide_banner -loglevel error -i {s} -vn -f s16le -ar 48000 -ac 2 pipe:1", .{qpath}, 0) catch return null;
+        const cmd = allocator.printSentinel("ffmpeg -hide_banner -loglevel error -i {s} -vn -f s16le -ar 48000 -ac 2 pipe:1", .{qpath}, 0) catch return null;
         defer allocator.free(cmd);
         // BINARY read: raw s16le PCM. See `spawn` — a text-mode pipe on Windows
         // CRLF-translates and EOFs on the first 0x1A byte, corrupting/truncating
@@ -267,7 +267,7 @@ pub const VideoDecoder = struct {
         const qpath = try shellQuote(allocator, path);
         defer allocator.free(qpath);
         // Raw I420 (planar YUV 4:2:0): Y plane (w*h) then U then V (each cw*ch).
-        const cmd = try std.fmt.allocPrintSentinel(allocator, "ffmpeg -hide_banner -loglevel error -i {s} " ++
+        const cmd = try allocator.printSentinel("ffmpeg -hide_banner -loglevel error -i {s} " ++
             "-f rawvideo -pix_fmt yuv420p -s {d}x{d} pipe:1", .{ qpath, w, h }, 0);
         defer allocator.free(cmd);
         // BINARY read: the pipe carries raw I420 frames. On Windows a text-mode

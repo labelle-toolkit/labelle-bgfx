@@ -387,7 +387,7 @@ test "downscaleBox: a fully transparent block keeps its stated colour, not black
 }
 
 test "downscaleBox: rejects upscales, zero sizes and short buffers" {
-    const px = [_]u8{0} ** 16;
+    const px: [16]u8 = @splat(0);
     try testing.expectError(error.InvalidDimensions, downscaleBox(testing.allocator, &px, 2, 2, 4, 4));
     try testing.expectError(error.InvalidDimensions, downscaleBox(testing.allocator, &px, 2, 2, 0, 1));
     try testing.expectError(error.InvalidDimensions, downscaleBox(testing.allocator, &px, 0, 2, 1, 1));
@@ -427,7 +427,7 @@ test "buildFrames: a non-square source is centre-cropped to a square" {
 }
 
 test "buildFrames: rejects a buffer shorter than w*h*4" {
-    const px = [_]u8{0} ** 8;
+    const px: [8]u8 = @splat(0);
     try testing.expectError(error.InvalidDimensions, buildFrames(testing.allocator, &px, 4, 4));
     try testing.expectError(error.InvalidDimensions, buildFrames(testing.allocator, &px, 0, 4));
 }

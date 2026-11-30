@@ -18,7 +18,7 @@
 //! "wasm32-emscripten" (resolved directly in the generated build.zig), so there
 //! is NO `resolve_target`. Its `post_wire` .wasm arm supplies the Emscripten
 //! `emcc` link step, reconstructed here from ONLY `std.Build` + the emsdk
-//! dependency (`b.lazyDependency("emsdk", .{})`, only without a valid EMSDK —
+//! dependency (`b.dependencyLazy("emsdk", .{})`, only without a valid EMSDK —
 //! assembler#823). bgfx creates its own
 //! WebGL2 context on the emscripten canvas (the canvas selector is handed to bgfx
 //! via `PlatformData.nwh` in src/window.zig), so — unlike raylib — there is no
@@ -187,7 +187,7 @@ pub const HookContext = struct {
     root_module: *std.Build.Module,
     root_artifact: *std.Build.Step.Compile,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     platform: Platform,
     ios_sdk_path: ?[]const u8,
     android_target_sdk: ?u32,
@@ -225,11 +225,21 @@ pub fn libcTxt(
     sys_include_dir: []const u8,
     crt_dir: []const u8,
 ) ![]u8 {
+    // Zig 0.17: `gcc_dir` is now `cc_dir` and may not be empty on a Linux
+    // target. It is where crtbegin/crtend are looked up; the NDK keeps those
+    // in the per-API lib dir, i.e. `crt_dir`.
+    //
+    // Zig 0.17.1's parser requires EVERY key to be present, including the new
+    // `darwin_sdk_dir`: a file without it fails the compile with
+    // `error(libc_installation): missing field: darwin_sdk_dir`, even for an
+    // Android target. It may be empty off Darwin (it must be non-empty only
+    // on a Darwin target, which this hook never writes a libc.txt for).
     return std.mem.concat(allocator, u8, &.{
         "include_dir=",     include_dir,           "\n",
         "sys_include_dir=", sys_include_dir,       "\n",
         "crt_dir=",         crt_dir,               "\n",
-        "msvc_lib_dir=\n",  "kernel32_lib_dir=\n", "gcc_dir=\n",
+        "cc_dir=",          crt_dir,               "\n",
+        "msvc_lib_dir=\n",  "kernel32_lib_dir=\n", "darwin_sdk_dir=\n",
     });
 }
 
@@ -255,7 +265,7 @@ fn selectGreatestValidNdk(candidates: []const NdkCandidate) ?[]const u8 {
 }
 
 fn ndkHostTag() []const u8 {
-    return switch (builtin.os.tag) {
+    return switch (builtin.target.os.tag) {
         .linux => "linux-x86_64",
         .macos => "darwin-x86_64",
         .windows => "windows-x86_64",
@@ -263,20 +273,58 @@ fn ndkHostTag() []const u8 {
     };
 }
 
-/// Detect the Android NDK sysroot. Copied verbatim from the enum path's
-/// `header_android` so the residual behaves identically — env lookups go through
-/// `b.graph.environ_map`, FS probes through `std.Io.Dir.cwd().access(io, ...)`
-/// (Zig 0.16 removed the older APIs, #144).
+// ── Configure-time host lookups under Zig 0.17 ─────────────────────────────
+//
+// `zig build` now caches the result of running build(): the configure cache
+// key is the `-D` options and the target. The environment is NOT in it, and
+// neither is any file build() looks at unless it is declared
+// (`b.dependOnFileMetadata` and friends). The declared forms fail the
+// configure with `FileSystemFailure` when the path does not exist, so they
+// cannot back an "is it there?" probe, and there is no declaration for an
+// environment variable at all. Every lookup below therefore poisons the
+// configure cache: build() then runs on each `zig build`, as it did on 0.16,
+// instead of replaying a graph decided under another environment.
+
+/// An environment variable the configure logic branches on.
+fn configureEnv(b: *std.Build, key: []const u8) ?[]const u8 {
+    b.graph.poisonCache();
+    return b.graph.environ_map.get(key);
+}
+
+/// Whether a host path exists, asked at configure time.
+fn configurePathExists(b: *std.Build, path: []const u8) bool {
+    b.graph.poisonCache();
+    return if (std.Io.Dir.cwd().access(b.graph.io, path, .{})) |_| true else |_| false;
+}
+
+/// Absolute path of `sub_path` inside the fetched package `dep`, as a string
+/// known at configure time: what `dep.path(sub_path).getPath(b)` gave before
+/// Zig 0.17 removed `LazyPath.getPath`. Only for a value that cannot be a
+/// `LazyPath` (here: the EM_CONFIG environment variable). A package root is
+/// relative to the directory `zig build` runs in (packages live in the
+/// project's `zig-pkg/`), so it is made absolute for the child process.
+fn depPathString(b: *std.Build, dep: *std.Build.Dependency, sub_path: []const u8) []const u8 {
+    const arena = b.graph.arena;
+    const joined = dep.builder.root.join(arena, sub_path) catch @panic("OOM");
+    const rel = joined.toString(arena) catch @panic("OOM");
+    if (std.fs.path.isAbsolute(rel)) return rel;
+    const cwd = std.process.currentPathAlloc(b.graph.io, arena) catch |err|
+        std.debug.panic("cannot resolve the working directory for '{s}': {t}", .{ rel, err });
+    return b.pathResolve(&.{ cwd, rel });
+}
+
+/// Detect the Android NDK sysroot. Same rule as the enum path's
+/// `header_android`: `ANDROID_NDK_HOME`, else the greatest
+/// `ANDROID_HOME/ndk/<version>` that has a sysroot. Environment and filesystem
+/// are read at configure time (see the section comment above).
 fn getAndroidNdkSysroot(b: *std.Build) ?[]const u8 {
-    const io = b.graph.io;
-    if (b.graph.environ_map.get("ANDROID_NDK_HOME")) |ndk_home| {
+    if (configureEnv(b, "ANDROID_NDK_HOME")) |ndk_home| {
         const sysroot = b.pathJoin(&.{ ndk_home, "toolchains", "llvm", "prebuilt", ndkHostTag(), "sysroot" });
-        if (std.Io.Dir.cwd().access(io, sysroot, .{})) |_| {
-            return sysroot;
-        } else |_| {}
+        if (configurePathExists(b, sysroot)) return sysroot;
     }
-    if (b.graph.environ_map.get("ANDROID_HOME")) |home| {
+    if (configureEnv(b, "ANDROID_HOME")) |home| {
         const ndk_dir = b.pathJoin(&.{ home, "ndk" });
+        const io = b.graph.io;
         var dir = std.Io.Dir.cwd().openDir(io, ndk_dir, .{ .iterate = true }) catch return null;
         defer dir.close(io);
         var candidates: std.ArrayList(NdkCandidate) = .empty;
@@ -289,7 +337,7 @@ fn getAndroidNdkSysroot(b: *std.Build) ?[]const u8 {
             if (entry.kind != .directory) continue;
             const name = b.allocator.dupe(u8, entry.name) catch continue;
             const sysroot = b.pathJoin(&.{ ndk_dir, name, "toolchains", "llvm", "prebuilt", ndkHostTag(), "sysroot" });
-            const has_sysroot = if (std.Io.Dir.cwd().access(io, sysroot, .{})) |_| true else |_| false;
+            const has_sysroot = configurePathExists(b, sysroot);
             candidates.append(b.allocator, .{ .name = name, .has_sysroot = has_sysroot }) catch {
                 b.allocator.free(name);
                 continue;
@@ -443,12 +491,12 @@ pub fn parseWasmLinkOpt(value: ?[]const u8) error{InvalidWasmLinkOpt}!WasmLinkOp
 /// The emcc `-O` flag for a link: `link_opt` verbatim when set, otherwise the
 /// production mapping from the Zig mode (Debug `-Og`, ReleaseSmall `-Oz`,
 /// ReleaseSafe/ReleaseFast `-O3`).
-pub fn emccOptArg(optimize: std.builtin.OptimizeMode, link_opt: WasmLinkOpt) []const u8 {
+pub fn emccOptArg(optimize: std.lang.Optimize, link_opt: WasmLinkOpt) []const u8 {
     return switch (link_opt) {
         .default => switch (optimize) {
-            .Debug => "-Og",
-            .ReleaseSmall => "-Oz",
-            .ReleaseSafe, .ReleaseFast => "-O3",
+            .debug => "-Og",
+            .small => "-Oz",
+            .safe, .fast => "-O3",
         },
         .O0 => "-O0",
         .O1 => "-O1",
@@ -467,12 +515,12 @@ pub fn emccOptArg(optimize: std.builtin.OptimizeMode, link_opt: WasmLinkOpt) []c
 /// ReleaseSmall disable them. With `link_opt == .default` the args (and their
 /// order) are exactly the pre-#208 ones, so a production link line, and the
 /// zig cache key of its emcc step, is unchanged.
-pub fn emccOptimizeArgs(optimize: std.builtin.OptimizeMode, link_opt: WasmLinkOpt) EmccOptimizeArgs {
+pub fn emccOptimizeArgs(optimize: std.lang.Optimize, link_opt: WasmLinkOpt) EmccOptimizeArgs {
     const o = emccOptArg(optimize, link_opt);
     return switch (optimize) {
-        .Debug => .{ .buf = .{ o, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" }, .len = 3 },
-        .ReleaseSafe => .{ .buf = .{ "-sASSERTIONS=1", o, "" }, .len = 2 },
-        .ReleaseFast, .ReleaseSmall => .{ .buf = .{ "-sASSERTIONS=0", o, "" }, .len = 2 },
+        .debug => .{ .buf = .{ o, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" }, .len = 3 },
+        .safe => .{ .buf = .{ "-sASSERTIONS=1", o, "" }, .len = 2 },
+        .fast, .small => .{ .buf = .{ "-sASSERTIONS=0", o, "" }, .len = 2 },
     };
 }
 
@@ -495,16 +543,17 @@ pub fn resolveWasmLinkOpt(b: *std.Build) WasmLinkOpt {
         "emcc link optimization, independent of -Doptimize (default: the -Doptimize mapping; O1 = fast CI/preview link). Overrides " ++ wasm_link_opt_env,
     );
     if (from_option) |v| return v;
-    return parseWasmLinkOpt(b.graph.environ_map.get(wasm_link_opt_env)) catch std.debug.panic(
+    const from_env = configureEnv(b, wasm_link_opt_env);
+    return parseWasmLinkOpt(from_env) catch std.debug.panic(
         "{s}='{s}' is not a WASM link level; use one of default, O0, O1, O2, O3, Os, Oz",
-        .{ wasm_link_opt_env, b.graph.environ_map.get(wasm_link_opt_env).? },
+        .{ wasm_link_opt_env, from_env.? },
     );
 }
 
 /// Options for `emLinkStep` — the subset of emcc options the wasm residual sets.
 /// Uses only `std.Build`/`std.builtin` types so the hook stays provider-free.
 pub const EmLinkOptions = struct {
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     /// The Zig code compiled to a static lib that emcc links into the module.
     /// `emLinkStep` walks its transitive compile-dependency set (element 0 IS
     /// `lib_main`) so emcc also receives bgfx/bx/bimg AND any sibling archives
@@ -516,7 +565,7 @@ pub const EmLinkOptions = struct {
     /// its subtree is already covered by walking `lib_main`'s graph.
     lib_backend: *std.Build.Step.Compile,
     /// The emsdk dependency, resolved by the caller via
-    /// `b.lazyDependency("emsdk", .{})`. Null when the caller already knows a
+    /// `b.dependencyLazy("emsdk", .{})`. Null when the caller already knows a
     /// valid EMSDK is set (`post_wire` and build.zig's `wasm-example-hook` on the
     /// external path, which never fetch the package, assembler#823); falling
     /// back to the dependency without one is a configure-time panic.
@@ -649,6 +698,9 @@ pub fn pinEmConfig(run: *std.Build.Step.Run, em_config: []const u8) void {
     // Zig hashes the entire explicit environment. Cloning it to set EM_CONFIG
     // would include changing CI job IDs and force every job to relink.
     const b = run.step.owner;
+    // The step's environment is fixed here, at configure time, from this
+    // process's environment: a cached configuration would replay an old one.
+    b.graph.poisonCache();
     const source = &b.graph.environ_map;
     const keys = b.allocator.dupe([]const u8, source.keys()) catch @panic("OOM");
     std.mem.sort([]const u8, keys, {}, struct {
@@ -680,6 +732,14 @@ fn emccEnvironmentKey(key: []const u8) bool {
     return false;
 }
 
+/// The filesystem `emToolPath` probes in a real build (configure time).
+const BuildFs = struct {
+    b: *std.Build,
+    fn exists(self: @This(), path: []const u8) bool {
+        return configurePathExists(self.b, path);
+    }
+};
+
 /// Path to an emscripten tool (e.g. `emcc`). Prefers an external `EMSDK` (the
 /// studio's managed emsdk — labelle-studio#25 / assembler#535 Option A) when set
 /// AND present on disk; otherwise resolves inside the emsdk build dependency via
@@ -689,29 +749,23 @@ fn emccEnvironmentKey(key: []const u8) bool {
 /// Also returns the EM_CONFIG of whichever emsdk was chosen (#161), and on the
 /// dependency fallback the activate step the link must wait on, if any (#163).
 fn emTool(b: *std.Build, emsdk_opt: ?*std.Build.Dependency, tool: []const u8) EmTool {
-    const BuildFs = struct {
-        b: *std.Build,
-        fn exists(self: @This(), path: []const u8) bool {
-            return if (std.Io.Dir.cwd().access(self.b.graph.io, path, .{})) |_| true else |_| false;
-        }
-    };
     const fs: BuildFs = .{ .b = b };
     // Windows can't execute the extensionless wrapper — emscripten ships `emcc.bat`
     // there. Match the `.bat` suffix build.zig already appends, and use the SAME
     // resolved name for BOTH the managed probe and the dep fallback so they agree.
-    const actual_tool = if (builtin.os.tag == .windows) b.fmt("{s}.bat", .{tool}) else tool;
-    switch (emToolPath(b.allocator, b.graph.environ_map.get("EMSDK"), actual_tool, fs)) {
+    const actual_tool = if (builtin.target.os.tag == .windows) b.fmt("{s}.bat", .{tool}) else tool;
+    switch (emToolPath(b.allocator, configureEnv(b, "EMSDK"), actual_tool, fs)) {
         // `b.allocator` is the build arena, so the absolute slices outlive config.
-        .managed => |m| return .{ .exe = .{ .cwd_relative = m.tool }, .em_config = m.em_config },
+        .managed => |m| return .{ .exe = b.graph.cwdRelativePath(m.tool), .em_config = m.em_config },
         .dep => {
             const emsdk = emsdk_opt orelse std.debug.panic(
                 "emsdk: no valid EMSDK (needs upstream/emscripten/{s} and .emscripten) and no emsdk dependency was passed to emLinkStep",
                 .{actual_tool},
             );
-            // An env var needs a string now. A dependency's root is known at
+            // An env var needs a string. A dependency's root is known at
             // configure time (it is fetched before build() runs), so this
-            // resolves to the same path the lazy `exe` does at run time.
-            const em_config = emsdk.path(".emscripten").getPath(b);
+            // names the same emsdk the lazy `exe` resolves to at make time.
+            const em_config = depPathString(b, emsdk, ".emscripten");
             return .{
                 .exe = emsdk.path(b.fmt("upstream/emscripten/{s}", .{actual_tool})),
                 .em_config = em_config,
@@ -727,14 +781,8 @@ fn emTool(b: *std.Build, emsdk_opt: ?*std.Build.Dependency, tool: []const u8) Em
 /// Whether `emTool` will take emcc from an external `EMSDK`, i.e. the emsdk
 /// dependency is not needed (assembler#823). Same decision, same probe.
 fn externalEmsdkValid(b: *std.Build) bool {
-    const Fs = struct {
-        b: *std.Build,
-        fn exists(self: @This(), path: []const u8) bool {
-            return if (std.Io.Dir.cwd().access(self.b.graph.io, path, .{})) |_| true else |_| false;
-        }
-    };
-    const tool = if (builtin.os.tag == .windows) "emcc.bat" else "emcc";
-    switch (emToolPath(b.allocator, b.graph.environ_map.get("EMSDK"), tool, Fs{ .b = b })) {
+    const tool = if (builtin.target.os.tag == .windows) "emcc.bat" else "emcc";
+    switch (emToolPath(b.allocator, configureEnv(b, "EMSDK"), tool, BuildFs{ .b = b })) {
         .managed => |m| {
             m.deinit(b.allocator);
             return true;
@@ -745,16 +793,17 @@ fn externalEmsdkValid(b: *std.Build) bool {
 
 /// `emsdk activate latest` on the emsdk dependency (never `install`; see
 /// `needsDepActivation`). Windows runs `emsdk.bat`; elsewhere `bash emsdk`.
+/// The script is a LazyPath argument resolved at make time, absolute as
+/// before: emsdk locates its install from the path it was started with.
 fn depActivateStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.Run {
-    const run = if (builtin.os.tag == .windows)
-        b.addSystemCommand(&.{emsdk.path("emsdk.bat").getPath(b)})
-    else blk: {
-        const r = b.addSystemCommand(&.{"bash"});
-        r.addArg(emsdk.path("emsdk").getPath(b));
-        break :blk r;
-    };
+    const run = std.Build.Step.Run.create(b, dep_activate_step_name);
+    if (builtin.target.os.tag == .windows) {
+        run.addFileArg2(emsdk.path("emsdk.bat"), .{ .make_absolute = true });
+    } else {
+        run.addArg("bash");
+        run.addFileArg2(emsdk.path("emsdk"), .{ .make_absolute = true });
+    }
     run.addArgs(&.{ "activate", "latest" });
-    run.setName(dep_activate_step_name);
     return run;
 }
 
@@ -770,7 +819,7 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     // resolved path in the log. Mirrors raylib's hook.
     const emcc = std.Build.Step.Run.create(b, "emcc");
     const em = emTool(b, options.emsdk, "emcc");
-    emcc.addFileArg(em.exe);
+    emcc.addFileArg2(em.exe, .{});
     // Run under the SAME emsdk's `.emscripten` (#161): an inherited EM_CONFIG
     // naming another SDK would otherwise redirect this emcc's tools.
     pinEmConfig(emcc, em.em_config);
@@ -816,10 +865,10 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     // catch only bgfx's subtree and leave siblings (e.g. the imgui bridge)
     // undefined at link. Mirrors the sokol backend's emLinkStep.
     for (options.lib_main.getCompileDependencies(false)) |dep| {
-        if (dep.kind == .lib) emcc.addArtifactArg(dep);
+        if (dep.kind == .lib) emcc.addArtifactArg2(dep, .{});
     }
     emcc.addArg("-o");
-    const out_file = emcc.addOutputFileArg(b.fmt("{s}.html", .{options.lib_main.name}));
+    const out_file = emcc.addOutputFileArg2(b.fmt("{s}.html", .{options.lib_main.name}), .{});
 
     // emcc emits 3 files (.html/.wasm/.js) into out_file's dir → install to web/.
     const install = b.addInstallDirectory(.{
@@ -934,7 +983,7 @@ pub fn post_wire(b: *std.Build, ctx: HookContext) void {
             // hands them all to emcc.
             // A valid EMSDK links with its own emcc, so the emsdk package is
             // not even fetched (assembler#823): the root may declare it lazy.
-            // `lazyDependency` also works for an eager declaration (older
+            // `dependencyLazy` also works for an eager declaration (older
             // assemblers). On the fallback its first configure returns null,
             // and the build runner fetches the package and re-runs build().
             // -Dwasm_link_opt / LABELLE_WASM_LINK_OPT (#208); default keeps the
@@ -944,7 +993,7 @@ pub fn post_wire(b: *std.Build, ctx: HookContext) void {
             const emsdk: ?*std.Build.Dependency = if (externalEmsdkValid(b))
                 null
             else
-                b.lazyDependency("emsdk", .{}) orelse return;
+                b.dependencyLazy("emsdk", .{}) catch return;
             const bgfx_artifact = ctx.backend_dep.artifact("bgfx");
             const install = emLinkStep(b, .{
                 .optimize = ctx.optimize,
@@ -977,7 +1026,7 @@ pub fn post_wire(b: *std.Build, ctx: HookContext) void {
             // Per-API NDK library path + libc.txt on the .so root. The bgfx
             // artifact's C++ TUs are already NDK-wired by the backend build.zig, so
             // — unlike sokol — no `addSystemIncludePath` on the artifact here.
-            ctx.root_artifact.root_module.addLibraryPath(.{ .cwd_relative = crt_dir });
+            ctx.root_artifact.root_module.addLibraryPath(b.graph.cwdRelativePath(crt_dir));
             const libc_content = libcTxt(b.allocator, include_dir, sys_include_dir, crt_dir) catch @panic("OOM");
             const android_libc = b.addWriteFiles();
             ctx.root_artifact.setLibCFile(android_libc.add("android-libc.txt", libc_content));
@@ -1045,7 +1094,7 @@ test "requireAndroidSdk: present value is returned; null is a hard error (no 34 
         .root_module = undefined,
         .root_artifact = undefined,
         .target = undefined,
-        .optimize = .Debug,
+        .optimize = .debug,
         .platform = .android,
         .ios_sdk_path = null,
         .android_target_sdk = 30,
@@ -1069,11 +1118,46 @@ test "libcTxt: body points the compiler at the NDK sysroot (matches the enum blo
         "include_dir=/ndk/sysroot/usr/include\n" ++
             "sys_include_dir=/ndk/sysroot/usr/include/aarch64-linux-android\n" ++
             "crt_dir=/ndk/sysroot/usr/lib/aarch64-linux-android/34\n" ++
+            "cc_dir=/ndk/sysroot/usr/lib/aarch64-linux-android/34\n" ++
             "msvc_lib_dir=\n" ++
             "kernel32_lib_dir=\n" ++
-            "gcc_dir=\n",
+            "darwin_sdk_dir=\n",
         out,
     );
+}
+
+test "libcTxt: body parses with this Zig's own libc.txt parser (every key present)" {
+    // The generated file is only ever read by the compiler, at build time of an
+    // Android cross target no host test reaches. Parsing it here with the same
+    // `std.zig.LibCInstallation` catches a key the compiler starts requiring
+    // (0.17 added `darwin_sdk_dir` and made `cc_dir` mandatory on Linux): a
+    // missing key is `error.ParseError` ("missing field: ...").
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const body = try libcTxt(
+        testing.allocator,
+        "/ndk/usr/include",
+        "/ndk/usr/include/aarch64-linux-android",
+        "/ndk/usr/lib/aarch64-linux-android/34",
+    );
+    defer testing.allocator.free(body);
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "android-libc.txt", .data = body });
+    const path = try tmp.dir.realPathFileAlloc(io, "android-libc.txt", testing.allocator);
+    defer testing.allocator.free(path);
+
+    const queries = [_]std.Target.Query{
+        .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .android },
+        .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .android },
+    };
+    for (queries) |q| {
+        const target = try std.zig.system.resolveTargetQuery(io, q);
+        var lci = try std.zig.LibCInstallation.parse(testing.allocator, io, path, &target);
+        defer lci.deinit(testing.allocator);
+        try testing.expectEqualStrings("/ndk/usr/lib/aarch64-linux-android/34", lci.cc_dir.?);
+        try testing.expectEqualStrings("/ndk/usr/lib/aarch64-linux-android/34", lci.crt_dir.?);
+    }
 }
 
 test "wasm emcc args: WebGL2 + proc-address + memory-growth + 512 KB stack (labelle-bgfx#8)" {
@@ -1132,7 +1216,7 @@ test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions liter
         .root_module = undefined,
         .root_artifact = undefined,
         .target = undefined,
-        .optimize = .Debug,
+        .optimize = .debug,
         .platform = .wasm,
         .ios_sdk_path = null,
         .android_target_sdk = null,
@@ -1140,7 +1224,7 @@ test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions liter
     try testing.expect(!ctx.editor_preview);
     try testing.expect(!ctx.wasm_threads);
     const opts: EmLinkOptions = .{
-        .optimize = .Debug,
+        .optimize = .debug,
         .lib_main = undefined,
         .lib_backend = undefined,
         .emsdk = undefined,
@@ -1150,12 +1234,12 @@ test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions liter
 }
 
 test "wasm link opt: default keeps the pre-#208 production link args, in order" {
-    const Case = struct { mode: std.builtin.OptimizeMode, want: []const []const u8 };
+    const Case = struct { mode: std.lang.Optimize, want: []const []const u8 };
     const cases = [_]Case{
-        .{ .mode = .Debug, .want = &.{ "-Og", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" } },
-        .{ .mode = .ReleaseSafe, .want = &.{ "-sASSERTIONS=1", "-O3" } },
-        .{ .mode = .ReleaseFast, .want = &.{ "-sASSERTIONS=0", "-O3" } },
-        .{ .mode = .ReleaseSmall, .want = &.{ "-sASSERTIONS=0", "-Oz" } },
+        .{ .mode = .debug, .want = &.{ "-Og", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" } },
+        .{ .mode = .safe, .want = &.{ "-sASSERTIONS=1", "-O3" } },
+        .{ .mode = .fast, .want = &.{ "-sASSERTIONS=0", "-O3" } },
+        .{ .mode = .small, .want = &.{ "-sASSERTIONS=0", "-Oz" } },
     };
     for (cases) |c| {
         const got = emccOptimizeArgs(c.mode, .default);
@@ -1165,14 +1249,14 @@ test "wasm link opt: default keeps the pre-#208 production link args, in order" 
 
 test "wasm link opt: an explicit level changes only -O; safety flags follow the Zig mode" {
     // ReleaseSafe at O1 keeps assertions (the CI/preview profile).
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=1", "-O1" }), emccOptimizeArgs(.ReleaseSafe, .O1).slice());
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O1" }), emccOptimizeArgs(.ReleaseFast, .O1).slice());
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=1", "-O1" }), emccOptimizeArgs(.safe, .O1).slice());
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O1" }), emccOptimizeArgs(.fast, .O1).slice());
     // An explicit O3 on ReleaseSmall overrides the -Oz mapping.
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O3" }), emccOptimizeArgs(.ReleaseSmall, .O3).slice());
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-O1", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" }), emccOptimizeArgs(.Debug, .O1).slice());
-    inline for (@typeInfo(WasmLinkOpt).@"enum".fields) |f| {
-        const lvl: WasmLinkOpt = @enumFromInt(f.value);
-        if (lvl != .default) try testing.expectEqualStrings("-" ++ f.name, emccOptArg(.ReleaseSafe, lvl));
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O3" }), emccOptimizeArgs(.small, .O3).slice());
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-O1", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" }), emccOptimizeArgs(.debug, .O1).slice());
+    inline for (@typeInfo(WasmLinkOpt).@"enum".field_names) |name| {
+        const lvl = @field(WasmLinkOpt, name);
+        if (lvl != .default) try testing.expectEqualStrings("-" ++ name, emccOptArg(.safe, lvl));
     }
 }
 
@@ -1190,7 +1274,7 @@ test "wasm link opt: parse the LABELLE_WASM_LINK_OPT value" {
 
 test "wasm link opt: an EmLinkOptions literal without the field keeps the default" {
     const opts: EmLinkOptions = .{
-        .optimize = .ReleaseSafe,
+        .optimize = .safe,
         .lib_main = undefined,
         .lib_backend = undefined,
         .emsdk = undefined,

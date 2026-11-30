@@ -27,7 +27,7 @@ pub const VideoBackend = struct {
         used: bool = false,
     };
 
-    var slots: [MAX]Slot = [_]Slot{.{}} ** MAX;
+    var slots: [MAX]Slot = @splat(.{});
     const alloc = std.heap.c_allocator;
 
     fn freeSlot() ?usize {
@@ -46,7 +46,7 @@ pub const VideoBackend = struct {
     pub fn openVideo(name: []const u8) u32 {
         const idx = freeSlot() orelse return 0;
         var urlbuf: [512]u8 = undefined;
-        const url = std.fmt.bufPrintSentinel(&urlbuf, "assets/{s}", .{name}, 0) catch return 0;
+        const url = std.mem.printSentinel(&urlbuf, "assets/{s}", .{name}, 0) catch return 0;
         const dec = web.VideoDecoder.open(url.ptr) orelse return 0;
         const ctx = dec.clockCtx();
         var pl = Player.init(alloc, dec, 0) catch return 0;

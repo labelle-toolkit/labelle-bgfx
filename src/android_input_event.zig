@@ -145,7 +145,7 @@ pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
     // shared state module expects (FA_* order) and forward; the state module
     // applies the per-device axis-routing quirk on read.
     if ((source & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
-        var axes = [_]f32{0} ** input.GAMEPAD_AXIS_COUNT;
+        var axes: [input.GAMEPAD_AXIS_COUNT]f32 = @splat(0);
         // FA_* layout (android_gamepad_state.zig): X, Y, Z, RZ, RX, RY,
         // LTRIGGER, RTRIGGER, GAS, BRAKE, HAT_X, HAT_Y.
         axes[0] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_X, 0);

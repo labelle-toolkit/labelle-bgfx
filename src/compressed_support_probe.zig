@@ -31,7 +31,7 @@ fn blobLen(comptime block: u8) usize {
 /// A 16x16 ASTC blob of all-zero blocks. Zero blocks decode to the error
 /// colour, which is fine: this probe checks acceptance, not pixels.
 fn blob(comptime block: u8) [blobLen(block)]u8 {
-    var b = [_]u8{0} ** blobLen(block);
+    var b: [blobLen(block)]u8 = @splat(0);
     b[0..4].* = .{ 0x13, 0xab, 0xa1, 0x5c };
     b[4] = block;
     b[5] = block;
@@ -71,7 +71,7 @@ pub fn main() !void {
     check("ASTC 4x4", &b4);
     check("ASTC 8x8", &b8);
 
-    const png_magic = "\x89PNG\r\n\x1a\n" ++ [_]u8{0} ** 24;
+    const png_magic = "\x89PNG\r\n\x1a\n" ++ @as([24]u8, @splat(0));
     if (gfx.compressedSupported(png_magic)) fail(5, "NON_ASTC_SUPPORTED");
     std.debug.print("PROBE: non-ASTC bytes: compressedSupported=false\n", .{});
 

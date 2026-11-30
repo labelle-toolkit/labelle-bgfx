@@ -526,9 +526,9 @@ test "drawMesh satisfies the optional textured-mesh capability" {
         // the assembler's `Backend(Impl).drawMesh` wrapper can forward to it.
         const Fn = @TypeOf(drawMesh);
         const info = @typeInfo(Fn).@"fn";
-        const params = info.params;
+        const params = info.param_types;
         if (params.len != 6) @compileError("drawMesh must take 6 params");
-        if (params[5].type.? != core.BlendMode) {
+        if (params[5].? != core.BlendMode) {
             @compileError("drawMesh's last param must be core.BlendMode");
         }
     }
@@ -539,12 +539,12 @@ test "drawMesh satisfies the optional textured-mesh capability" {
 /// need an explicit call, because an argument tuple cannot be conjured for
 /// `anytype`/comptime parameters.
 fn probeAll(comptime Mod: type) void {
-    inline for (@typeInfo(Mod).@"struct".decls) |d| {
-        const f = @field(Mod, d.name);
+    inline for (@typeInfo(Mod).@"struct".decl_names) |decl_name| {
+        const f = @field(Mod, decl_name);
         const F = @TypeOf(f);
         if (@typeInfo(F) != .@"fn") continue;
         if (@typeInfo(F).@"fn".is_generic) {
-            @compileError("compile probe: `" ++ @typeName(Mod) ++ "." ++ d.name ++ "` is generic — call it explicitly beside `probeAll` so its body is analysed");
+            @compileError("compile probe: `" ++ @typeName(Mod) ++ "." ++ decl_name ++ "` is generic — call it explicitly beside `probeAll` so its body is analysed");
         }
         const args: std.meta.ArgsTuple(F) = undefined;
         if (@typeInfo(@typeInfo(F).@"fn".return_type.?) == .error_union) {

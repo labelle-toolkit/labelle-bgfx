@@ -3,7 +3,7 @@ const std = @import("std");
 /// Preserve an existing TGA suffix; bare paths retain the historical suffix.
 pub fn tgaPath(buffer: []u8, path: []const u8) error{NoSpaceLeft}![:0]u8 {
     const has_suffix = path.len >= 4 and std.ascii.eqlIgnoreCase(path[path.len - 4 ..], ".tga");
-    return std.fmt.bufPrintZ(buffer, "{s}{s}", .{ path, if (has_suffix) "" else ".tga" });
+    return std.mem.printSentinel(buffer, "{s}{s}", .{ path, if (has_suffix) "" else ".tga" }, 0);
 }
 
 test "TGA paths preserve existing extensions and reject overflow" {

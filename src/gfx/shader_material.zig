@@ -113,9 +113,9 @@ const Driver = struct {
         });
         // Guard collisions with released programs even if their lazy creation
         // happens AFTER this material. Derive their schemas from embedded data.
-        inline for (@typeInfo(embedded).@"struct".decls) |decl| {
-            if (comptime std.mem.startsWith(u8, decl.name, "fs_") and std.mem.endsWith(u8, decl.name, "_glsl")) {
-                const legacy = try binary.read(&@field(embedded, decl.name));
+        inline for (@typeInfo(embedded).@"struct".decl_names) |decl_name| {
+            if (comptime std.mem.startsWith(u8, decl_name, "fs_") and std.mem.endsWith(u8, decl_name, "_glsl")) {
+                const legacy = try binary.read(&@field(embedded, decl_name));
                 for (legacy.bindings[0..legacy.len]) |a| for (reflection.bindings[0..reflection.len]) |b| {
                     if (std.mem.eql(u8, a.name, b.name) and (a.kind != b.kind or a.count != b.count)) return error.ParameterShapeMismatch;
                 };
@@ -132,7 +132,7 @@ const Driver = struct {
             var info: bgfx.UniformInfo = undefined;
             bgfx.getUniformInfo(handle, &info);
             names[i] = info.name;
-            actual.bindings[i] = .{ .name = std.mem.sliceTo(&names[i], 0), .kind = @intCast(@intFromEnum(info.type)), .count = info.num };
+            actual.bindings[i] = .{ .name = std.mem.sliceTo(&names[i], 0), .kind = @intCast(@backingInt(info.type)), .count = info.num };
             actual.len += 1;
         }
         try binary.validate(actual, desc);
@@ -164,7 +164,7 @@ const Driver = struct {
         bgfx.destroyShader(.{ .idx = shader });
     }
     pub fn uniform(_: Driver, name: [:0]const u8, kind: ?sm.Kind, count: u16) sm.Error!u16 {
-        const handle = bgfx.createUniform(name.ptr, @enumFromInt(binary.kindOf(kind)), count);
+        const handle = bgfx.createUniform(name.ptr, @fromBackingInt(@intCast(binary.kindOf(kind))), count);
         if (handle.idx == 0xffff) return error.UniformCreationFailed;
         return handle.idx;
     }

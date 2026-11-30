@@ -136,8 +136,8 @@ pub fn Buttons(comptime button_count: usize) type {
 
         events: [max_events]Event = undefined,
         count: usize = 0,
-        pressed: [button_count]bool = [_]bool{false} ** button_count,
-        released: [button_count]bool = [_]bool{false} ** button_count,
+        pressed: [button_count]bool = @splat(false),
+        released: [button_count]bool = @splat(false),
 
         /// A button went down or up, with `Pointer.buttonEvent`'s answer.
         pub fn record(self: *Self, button: usize, down: bool, at: ?Pos) void {
@@ -156,8 +156,8 @@ pub fn Buttons(comptime button_count: usize) type {
         /// The frame took them: start the next one empty.
         pub fn clear(self: *Self) void {
             self.count = 0;
-            self.pressed = [_]bool{false} ** button_count;
-            self.released = [_]bool{false} ** button_count;
+            self.pressed = @splat(false);
+            self.released = @splat(false);
         }
     };
 }

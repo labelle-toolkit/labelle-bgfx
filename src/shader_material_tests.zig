@@ -46,7 +46,7 @@ const Fake = struct {
         f.uniforms -= 1;
     }
 };
-const desc = sm.Descriptor{ .shaders = .{ .glsl = "compiled" }, .parameters = &.{.{ .name = "u_value", .kind = .vec2, .count = 2, .defaults = &.{ 1, 2, 3, 4 } }}, .textures = &.{.{ .name = "s_aux", .texture = @enumFromInt(1) }} };
+const desc = sm.Descriptor{ .shaders = .{ .glsl = "compiled" }, .parameters = &.{.{ .name = "u_value", .kind = .vec2, .count = 2, .defaults = &.{ 1, 2, 3, 4 } }}, .textures = &.{.{ .name = "s_aux", .texture = @fromBackingInt(@intCast(1)) }} };
 
 test "independent instances own defaults and borrowed bytes; refcounted cache" {
     var gpu = Fake{};
@@ -61,7 +61,7 @@ test "independent instances own defaults and borrowed bytes; refcounted cache" {
     try store.setParameter(a, "u_value", &.{ 5, 6, 7, 8 });
     try std.testing.expectEqualSlices(f32, &.{ 5, 6, 0, 0, 7, 8, 0, 0 }, (try store.get(a)).values[0..8]);
     try std.testing.expectEqualSlices(f32, &.{ 1, 2, 0, 0, 3, 4, 0, 0 }, (try store.get(b)).values[0..8]);
-    try store.setTexture(a, "s_aux", @enumFromInt(2));
+    try store.setTexture(a, "s_aux", @fromBackingInt(@intCast(2)));
     try std.testing.expectEqual(@as(u32, 1), (try store.get(b)).textures[0].id.toInt());
     store.destroy(a);
     store.destroy(a);
@@ -128,7 +128,7 @@ test "stale handles never alias after destroy, shutdown or generation exhaustion
     store.shutdown();
     store.slots[0].generation = std.math.maxInt(u32);
     const d = try store.create(desc, "a");
-    try std.testing.expectEqual(@as(u64, 2), @intFromEnum(d) & 0xffffffff);
+    try std.testing.expectEqual(@as(u64, 2), @backingInt(d) & 0xffffffff);
 }
 test "typed updates are atomic and reject unknown names, shapes and nonfinite data" {
     var gpu = Fake{};
@@ -139,7 +139,7 @@ test "typed updates are atomic and reject unknown names, shapes and nonfinite da
     try std.testing.expectError(error.ParameterShapeMismatch, store.setParameter(a, "u_value", &.{1}));
     try std.testing.expectError(error.NonFiniteParameter, store.setParameter(a, "u_value", &.{ 1, 2, 3, std.math.nan(f32) }));
     try std.testing.expectEqual(@as(f32, 4), (try store.get(a)).values[5]);
-    try std.testing.expectError(error.UnknownTexture, store.setTexture(a, "typo", @enumFromInt(1)));
+    try std.testing.expectError(error.UnknownTexture, store.setTexture(a, "typo", @fromBackingInt(@intCast(1))));
     try std.testing.expectError(error.InvalidTexture, store.setTexture(a, "s_aux", .none));
 }
 test "schema and blend partition cache; conflicting global uniform shapes reject" {
@@ -151,14 +151,14 @@ test "schema and blend partition cache; conflicting global uniform shapes reject
     second.blend = .additive;
     _ = try store.create(second, "a");
     second = desc;
-    second.textures = &.{.{ .name = "s_aux", .texture = @enumFromInt(1), .sampler = .linear }};
+    second.textures = &.{.{ .name = "s_aux", .texture = @fromBackingInt(@intCast(1)), .sampler = .linear }};
     _ = try store.create(second, "a");
     try std.testing.expectEqual(@as(usize, 3), gpu.created);
     second = desc;
     second.parameters = &.{.{ .name = "u_value", .kind = .mat4 }};
     try std.testing.expectError(error.ParameterShapeMismatch, store.create(second, "a"));
     second.parameters = &.{};
-    second.textures = &.{.{ .name = "u_value", .texture = @enumFromInt(1) }};
+    second.textures = &.{.{ .name = "u_value", .texture = @fromBackingInt(@intCast(1)) }};
     try std.testing.expectError(error.ParameterShapeMismatch, store.create(second, "a"));
 }
 test "every uniform creation failure unwinds program and prior uniforms" {
@@ -204,8 +204,8 @@ test "shader reflection detects typos, type/count mismatch and malformed binarie
 }
 test "all released GLSL binary schemas remain readable" {
     const shaders = @import("shaders.zig");
-    inline for (@typeInfo(shaders).@"struct".decls) |decl| {
-        if (comptime std.mem.startsWith(u8, decl.name, "fs_") and std.mem.endsWith(u8, decl.name, "_glsl")) _ = try binary.read(&@field(shaders, decl.name));
+    inline for (@typeInfo(shaders).@"struct".decl_names) |decl_name| {
+        if (comptime std.mem.startsWith(u8, decl_name, "fs_") and std.mem.endsWith(u8, decl_name, "_glsl")) _ = try binary.read(&@field(shaders, decl_name));
     }
 }
 
@@ -215,15 +215,15 @@ test "texture unload invalidates bindings before a pool slot can be reused" {
     defer store.shutdown();
     const a = try store.create(desc, "a");
     var other = desc;
-    other.textures = &.{.{ .name = "s_aux", .texture = @enumFromInt(2) }};
+    other.textures = &.{.{ .name = "s_aux", .texture = @fromBackingInt(@intCast(2)) }};
     const b = try store.create(other, "a");
-    store.invalidateTexture(@enumFromInt(1));
+    store.invalidateTexture(@fromBackingInt(@intCast(1)));
     // Fake GPU still accepts slot 1, modeling a replacement upload there.
-    try std.testing.expect(gpu.validTexture(@enumFromInt(1)));
+    try std.testing.expect(gpu.validTexture(@fromBackingInt(@intCast(1))));
     try std.testing.expectEqual(core.BackendTextureId.none, (try store.get(a)).textures[0].id);
     try std.testing.expect(!gpu.validTexture((try store.get(a)).textures[0].id));
     try std.testing.expect(gpu.validTexture((try store.get(b)).textures[0].id));
-    try store.setTexture(a, "s_aux", @enumFromInt(1));
+    try store.setTexture(a, "s_aux", @fromBackingInt(@intCast(1)));
     try std.testing.expect(gpu.validTexture((try store.get(a)).textures[0].id));
 }
 test "capacity exhaustion is recoverable and zero defaults/matrices pack correctly" {
@@ -244,8 +244,8 @@ test "capacity exhaustion is recoverable and zero defaults/matrices pack correct
 }
 test "all supported compiled variants have usable reflected sampler shapes" {
     const shaders = @import("shaders.zig");
-    inline for (@typeInfo(shaders).@"struct".decls) |decl| {
-        if (comptime std.mem.startsWith(u8, decl.name, "fs_")) _ = try binary.read(&@field(shaders, decl.name));
+    inline for (@typeInfo(shaders).@"struct".decl_names) |decl_name| {
+        if (comptime std.mem.startsWith(u8, decl_name, "fs_")) _ = try binary.read(&@field(shaders, decl_name));
     }
 }
 
@@ -286,12 +286,12 @@ test "descriptor names, defaults and bindings are copied before create returns" 
     var name: [7:0]u8 = "u_value".*;
     var values = [_]f32{ 1, 2, 3, 4 };
     var params = [_]sm.Parameter{.{ .name = &name, .defaults = &values }};
-    var textures = [_]sm.TextureBinding{.{ .name = "s_aux", .texture = @enumFromInt(1) }};
+    var textures = [_]sm.TextureBinding{.{ .name = "s_aux", .texture = @fromBackingInt(@intCast(1)) }};
     const id = try store.create(.{ .shaders = .{ .glsl = "a" }, .parameters = &params, .textures = &textures }, "a");
     @memset(&name, 'x');
     @memset(&values, 99);
     params[0].count = 63;
-    textures[0].texture = @enumFromInt(2);
+    textures[0].texture = @fromBackingInt(@intCast(2));
     try std.testing.expectEqualSlices(f32, &.{ 1, 2, 3, 4 }, (try store.get(id)).values[0..4]);
     try std.testing.expectEqual(@as(u32, 1), (try store.get(id)).textures[0].id.toInt());
     try store.setParameter(id, "u_value", &.{ 5, 6, 7, 8 });
@@ -302,9 +302,9 @@ test "invalid packed indices cannot access or destroy a live material" {
     var store = Store(*Fake){ .allocator = std.testing.allocator, .driver = &gpu };
     defer store.shutdown();
     const live = try store.create(desc, "compiled");
-    const generation = @intFromEnum(live) & 0xffffffff00000000;
+    const generation = @backingInt(live) & 0xffffffff00000000;
     for ([_]u64{ 0, Store(*Fake).capacity + 1, 0xffffffff }) |index| {
-        const invalid: sm.Id = @enumFromInt(generation | index);
+        const invalid: sm.Id = @fromBackingInt(@intCast(generation | index));
         try std.testing.expectError(error.InvalidHandle, store.get(invalid));
         store.destroy(invalid);
         _ = try store.get(live);

@@ -84,14 +84,14 @@ const CAMERA_VIEW_BASE: u16 = 192;
 const CAMERA_VIEW_MAX: u16 = POSTFX_VIEW_BASE - 1; // 32 segment views per frame
 /// Persistent render-target views live BELOW the camera band.
 const RT_VIEW_MAX: u16 = CAMERA_VIEW_BASE - 1; // 191 concurrent RTs — ample
-var view_in_use = [_]bool{false} ** (MAX_VIEW + 1);
+var view_in_use: [MAX_VIEW + 1]bool = @splat(false);
 /// The framebuffer each live render-target view is bound to, so the binding can
 /// be RE-APPLIED after a `bgfx.reset` (labelle-bgfx#125). bgfx's `reset` sets
 /// EVERY view's framebuffer back to the backbuffer, and a target's view is bound
 /// only once, in `create`. Without re-binding, a resize or vsync toggle sends
 /// the post-fx scene pass to the backbuffer while the chain samples a target
 /// that was only cleared.
-var view_fb = [_]bgfx.FrameBufferHandle{.{ .idx = INVALID }} ** (MAX_VIEW + 1);
+var view_fb: [MAX_VIEW + 1]bgfx.FrameBufferHandle = @splat(.{ .idx = INVALID });
 
 /// First free render-target view id (1..RT_VIEW_MAX), or null when all are taken.
 /// Never returns `PRIMARY_VIEW` (0) or a post-fx-band id. Split out so the
@@ -526,7 +526,7 @@ pub const INVALID_ID: u32 = 0;
 /// id → live target, indexed by the target's view id. Initialised to invalid so
 /// a stale/never-allocated id is rejected by `validId` without reading garbage.
 const invalid_rt: RenderTarget = .{ .fb = .{ .idx = INVALID }, .color = .{ .idx = INVALID }, .view = INVALID, .width = 0, .height = 0 };
-var targets: [MAX_VIEW + 1]RenderTarget = [_]RenderTarget{invalid_rt} ** (MAX_VIEW + 1);
+var targets: [MAX_VIEW + 1]RenderTarget = @splat(invalid_rt);
 
 fn validId(id: u32) bool {
     return id >= 1 and id <= MAX_VIEW and targets[id].isValid() and targets[id].view == id;
@@ -663,7 +663,7 @@ pub fn applyPostPass(pass: PostPass, src: RenderTargetId, dst: RenderTargetId) v
         // texture id (this is fed straight to `handleForId`). Retag at the
         // boundary until that surface is typed too — see labelle-gfx#328.
         const lut_id = pass.uniforms.aux_texture;
-        const lut = texture.handleForId(@enumFromInt(lut_id));
+        const lut = texture.handleForId(@fromBackingInt(@intCast(lut_id)));
         if (lut_id == 0 or lut.idx == INVALID) {
             programs.submitFullscreenBlit(s.color);
             return;
@@ -747,7 +747,7 @@ const testing = std.testing;
 test "view-id allocation recycles, skips the primary, and reports exhaustion" {
     const saved = view_in_use;
     defer view_in_use = saved;
-    view_in_use = [_]bool{false} ** (MAX_VIEW + 1);
+    view_in_use = @splat(false);
 
     // First alloc is a valid RT id — never the primary — and within the cap.
     const a = allocView().?;
@@ -765,7 +765,7 @@ test "view-id allocation recycles, skips the primary, and reports exhaustion" {
     try testing.expectEqual(a, allocView().?);
 
     // Fully occupied ⇒ exhaustion is reported, not a collision.
-    view_in_use = [_]bool{true} ** (MAX_VIEW + 1);
+    view_in_use = @splat(true);
     try testing.expect(allocView() == null);
 }
 
@@ -780,7 +780,7 @@ test "persistent RT views never collide with the camera or post-fx bands" {
 
     const saved = view_in_use;
     defer view_in_use = saved;
-    view_in_use = [_]bool{false} ** (MAX_VIEW + 1);
+    view_in_use = @splat(false);
     // Even with every RT slot taken, allocView must stop BELOW the camera band.
     var id: u16 = 1;
     while (id <= RT_VIEW_MAX) : (id += 1) view_in_use[id] = true;

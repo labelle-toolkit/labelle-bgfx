@@ -37,7 +37,7 @@ pub fn load() void {
     if (!labelle_bgfx_is_debuggable()) return;
     const dir = labelle_bgfx_internal_data_path() orelse return;
     var path_buf: [600]u8 = undefined;
-    const path = std.fmt.bufPrintZ(&path_buf, "{s}/labelle_env", .{std.mem.span(dir)}) catch return;
+    const path = std.mem.printSentinel(&path_buf, "{s}/labelle_env", .{std.mem.span(dir)}, 0) catch return;
     const file = std.c.fopen(path.ptr, "rb") orelse return;
     defer _ = std.c.fclose(file);
     const n = std.c.fread(&file_buf, 1, file_buf.len, file);

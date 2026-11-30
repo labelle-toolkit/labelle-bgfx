@@ -1,19 +1,21 @@
 .{
     .fingerprint = 0x9cd73c2cb5d6d1eb,
     .name = .labelle_bgfx,
-    .version = "0.42.0",
-    .minimum_zig_version = "0.16.0",
+    .version = "0.43.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // Browser persistent storage (IndexedDB bridge), wasm-only (lazy).
-        // Pinned to the labelle-web v0.1.0 release tag.
+        // Pinned to the labelle-web v0.6.0 release tag (the Zig 0.17.1 line).
         .labelle_web = .{
-            .url = "https://github.com/labelle-toolkit/labelle-web/archive/refs/tags/v0.1.0.tar.gz",
-            .hash = "labelle_web-0.1.0-rzifm04rAAANjWLNPm7v1g2i2zV8NOs5UJ-CXZIKyR0p",
+            .url = "https://github.com/labelle-toolkit/labelle-web/archive/refs/tags/v0.6.0.tar.gz",
+            .hash = "labelle_web-0.6.0-rzifm_arDABuY_cJQeYzFRbIB39DCCbv5THn-xbW24u5",
             .lazy = true,
         },
         // Pinned to specific commits — same class of fix as #146.
-        // Bumping either dep requires `zig fetch <new-url>` to get
-        // the new hash, then updating the url and hash together.
+        // Bumping either dep requires the new hash: let `zig build` report it,
+        // or run `zig fetch <new-url>` with ZIG_GLOBAL_CACHE_DIR pointed at a
+        // scratch directory (on Zig 0.17.1 a bare `zig fetch` of a tarball URL
+        // poisons the shared global cache). Update the url and hash together.
         // wasm/WebGL-capable zbgfx (bgfx-wasm epic labelle-bgfx#8), forked from
         // upstream `cyberegoorg/zbgfx`. The fork's `feat/wasm-emscripten` branch
         // adds a `-Demsdk_sysroot` option + `is_emscripten` build arm that
@@ -47,13 +49,16 @@
         // sits with the rest of the toolkit and so upstreaming is a normal PR;
         // the Codeberg copy is stale and should not be repinned.
         // #188: released generic Vulkan pre-rotation; all three consumers use this pin.
+        // v0.13.0 is v0.12.3 ported to Zig 0.17.1 (same bgfx API 161 vendor).
+        // labelle-imgui's `bridges/bgfx` must pin the SAME url + hash (its
+        // `tools/check_pins.py` enforces it).
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/refs/tags/v0.12.3.tar.gz",
-            .hash = "zbgfx-0.12.3-Sm4IxJtWDQcMwkbsyah3s3aOHfxmPZEUl3TZNwV9pXRU",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/refs/tags/v0.13.0.tar.gz",
+            .hash = "zbgfx-0.13.0-Sm4IxAJXDQcDwnM2AIuhGSVZVenOKlymA3LhRLRpGa6G",
         },
         .zglfw = .{
-            .url = "https://github.com/zig-gamedev/zglfw/archive/0dd29d8073487c9fe1e45e6b729b3aac271d5a71.tar.gz",
-            .hash = "zglfw-0.10.0-dev-zgVDNIG4IQBWN_sfMD-xfC9bJS2hbBN2W7jNlDLovcdC",
+            .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
+            .hash = "zglfw-0.10.0-dev-zgVDNKO8IQAbkQrglgCNknVxpoBaT_vIk3j6UQw4m2es",
         },
         // Shared Android gamepad source (#310 Stage 4). In-tree sub-package
         // shared with the sokol backend: the per-device STATE machine
@@ -62,8 +67,8 @@
         // #248) reached via `dep.path(...)` and compiled into `input` on
         // Android. Off Android nothing here is referenced.
         .labelle_android_gamepad = .{
-            .url = "https://github.com/labelle-toolkit/labelle-android-gamepad/archive/refs/tags/v0.1.0.tar.gz",
-            .hash = "labelle_android_gamepad-0.1.0-aniuyr7OAADukHTeqRqavrEvsUDAutllmC2KJDek0Ox9",
+            .url = "https://github.com/labelle-toolkit/labelle-android-gamepad/archive/refs/tags/v0.2.0.tar.gz",
+            .hash = "labelle_android_gamepad-0.2.0-aniuyh4GAQCa7cfRWC2BvqGBhpv43HJkyhsotfC_AHO4",
         },
         // Shared Android platform services (labelle-bgfx#149 phase 1): the
         // launch-intent extras → env mapping, the `android:debuggable` query,
@@ -76,7 +81,7 @@
         // `@import`s its build helpers (`resolveNdk` / `addAndroidSysroot` /
         // `nativeAppGlueDir`, phase 1e) at the top level, which resolves the
         // package on every build — desktop and wasm included.
-        // Pinned to the labelle-android v0.7.0 release tag. v0.7.0 adds `text_input`, the on-screen keyboard (#222); v0.6.0 exposes APK asset file descriptors. v0.2.0 added the
+        // Pinned to the labelle-android v0.8.0 release tag (v0.7.0 ported to Zig 0.17.1). v0.7.0 adds `text_input`, the on-screen keyboard (#222); v0.6.0 exposes APK asset file descriptors. v0.2.0 added the
         // `android` CLI provider (labelle-cli#405); v0.4.0 adds the renderer
         // setting and Vulkan crash guard (labelle-bgfx#172) and
         // `activity.finish`, which `android_app.zig` calls when the game
@@ -92,8 +97,8 @@
         // `labelle_android` imports at the plugin's module; CI's
         // test/android-provider fixture checks the link.
         .labelle_android = .{
-            .url = "https://github.com/labelle-toolkit/labelle-android/archive/refs/tags/v0.7.0.tar.gz",
-            .hash = "labelle_android-0.7.0-sErgQimtEgAv9yjTyeFWNqzr63tUkcGXa55hZ4o7nKzK",
+            .url = "https://github.com/labelle-toolkit/labelle-android/archive/refs/tags/v0.8.0.tar.gz",
+            .hash = "labelle_android-0.8.0-sErgQhi0EgDd7eKgtY4JtslNMp-_GcSAp8mb9z_l2lJL",
         },
         // Shared windowless-SDL desktop gamepad source (core#28). In-tree
         // sub-package shared with the raylib and sokol desktop backends via a
@@ -103,8 +108,8 @@
         // when `.gamepad = .auto`; off Android/desktop-disabled nothing here is
         // referenced.
         .labelle_sdl_gamepad = .{
-            .url = "https://github.com/labelle-toolkit/labelle-sdl-gamepad/archive/refs/tags/v0.1.0.tar.gz",
-            .hash = "labelle_sdl_gamepad-0.1.0-zOpuDcSwAABZaICKS4AEVvghHnZSNDyls-wzdnYc6cLQ",
+            .url = "https://github.com/labelle-toolkit/labelle-sdl-gamepad/archive/refs/tags/v0.2.0.tar.gz",
+            .hash = "labelle_sdl_gamepad-0.2.0-zOpuDYGyAABiBcOXYIlpLD4UO4zBZN7tokRxKKzziwgG",
         },
         // labelle-core (#310 Stage 4 + #386 Phase 3). The bgfx Android backend
         // adapter (`src/android.zig`) imports core for the `AndroidBackendContext`
@@ -127,9 +132,11 @@
         // which `programs.materialBlendState` switches on. Older cores do not
         // compile. For local integration against a working copy of core, prefer
         // `-Dcore-source=/path/to/labelle-core/src/root.zig`.
+        // PINNED TO v3.0.0, the first core release for Zig 0.17.1 (2.x does not
+        // build on 0.17).
         .labelle_core = .{
-            .url = "https://github.com/labelle-toolkit/labelle-core/archive/refs/tags/v2.1.0.tar.gz",
-            .hash = "labelle_core-2.1.0-OauRcEmpBwB-EUz284qa13cc2A5eu3u1L1avd_FDF0JF",
+            .url = "https://github.com/labelle-toolkit/labelle-core/archive/refs/tags/v3.0.0.tar.gz",
+            .hash = "labelle_core-3.0.0-OauRcEe0BwC1BFH2V78iHixmFD8WIoyqWA_-DlkjsXIO",
         },
         // Shared audio engine (pluggable-backends RFC, Phase 2). The bgfx
         // backend's `src/audio.zig` collapses its duplicated WAV decode + PCM
@@ -140,8 +147,8 @@
         // sub-packages above. The generated app build must also wire this dep
         // onto the `audio` module (see CLAUDE notes / report).
         .labelle_audio = .{
-            .url = "https://github.com/labelle-toolkit/labelle-audio/archive/refs/tags/v0.6.0.tar.gz",
-            .hash = "labelle_audio-0.6.0-QQRmYE-zCABT4TZQNWpW07gTQu6Es-z7akHAPgoyZ17W",
+            .url = "https://github.com/labelle-toolkit/labelle-audio/archive/refs/tags/v0.7.0.tar.gz",
+            .hash = "labelle_audio-0.7.0-QQRmYELHCACiVWPzRkz1YHi_w9PKmMko3J6pHmUMXnzh",
         },
         // Emscripten SDK (bgfx-wasm epic labelle-bgfx#8). Provides `emcc` (the
         // WASM link step in `backend.hook.zig`'s wasm `post_wire`) and the
@@ -158,8 +165,12 @@
             .lazy = true,
         },
         .labelle_gfx = .{
-            .url = "https://github.com/labelle-toolkit/labelle-gfx/archive/refs/tags/v1.29.2.tar.gz",
-            .hash = "labelle_gfx-1.29.2-nMpCPKThCQD7Nnc3vCYIAXyFH9CFkH9yWVSaOfDkUciR",
+            .url = "https://github.com/labelle-toolkit/labelle-gfx/archive/refs/tags/v3.0.0.tar.gz",
+            .hash = "labelle_gfx-3.0.0-nMpCPJtPDwDwQfCkZ6QiupDnKuu5CriichBEnMK4w0aO",
+        },
+        .translate_c = .{
+            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
+            .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
         },
     },
     .paths = .{

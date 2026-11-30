@@ -19,11 +19,15 @@ Opt in explicitly via `backend_package`:
     .backend_package = .{
         .name = "bgfx",
         .repo = "github.com/labelle-toolkit/labelle-bgfx",
-        .version = "0.1.0",
+        .version = "0.43.0",
     },
     // ...
 }
 ```
+
+**Zig 0.17.1 is required since v0.43.0.** Zig 0.16 is no longer supported; the
+last 0.16 line (v0.42.x) stays on the
+[`zig-0.16`](https://github.com/labelle-toolkit/labelle-bgfx/tree/zig-0.16) branch.
 
 (Once the Phase-5 enum shorthand maps `.bgfx` to this package, `.backend = .bgfx`
 will resolve here transparently — that flip is deferred until this package is
