@@ -263,6 +263,11 @@ pub fn build(b: *std.Build) void {
     // `backend.hook.zig` rule; this file used to take the greatest dir and
     // only then check it, so a stray/partial install could shadow a valid
     // older NDK).
+    //
+    // `resolveNdk` reads ANDROID_NDK_HOME / ANDROID_HOME and probes the NDK on
+    // disk. Neither is part of Zig 0.17's configure cache key, so an Android
+    // configure is never cached (see `configureEnv`).
+    if (is_android) b.graph.poisonCache();
     const ndk: ?labelle_android.NdkPaths = if (is_android) labelle_android.resolveNdk(b, target, .{}) else null;
     if (ndk != null) {
         // zbgfx builds three separate static libs — `bx`, `bimg`, and
