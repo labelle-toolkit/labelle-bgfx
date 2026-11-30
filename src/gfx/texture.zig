@@ -24,9 +24,10 @@ const Material = core.backend_contract.Material;
 // before translate-c sees the declarations. This is the SAME shim the
 // sokol backend uses (backends/sokol/src/stb_shim.h), minus the
 // stb_truetype include — bgfx has its own bitmap font.
-pub const stbi = @cImport({
-    @cInclude("stb_shim.h");
-});
+//
+// Zig 0.17 removed `@cImport`: the header is translated by the build
+// (`addStbBindings` in build.zig) and arrives as the `stb_c` module.
+pub const stbi = @import("stb_c");
 
 const Texture = types.Texture;
 pub const TextureFilter = types.TextureFilter;

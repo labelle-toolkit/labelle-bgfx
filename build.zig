@@ -16,6 +16,90 @@ const emsdk_source = @import("emsdk_source.zig");
 const build_hook = @import("backend.hook.zig");
 // SDL2 link + the one-line "SDL2 not found" failure (labelle-cli#471 S2).
 const sdl2_link = @import("sdl2_link.zig");
+// C header → Zig bindings. Zig 0.17 removed `@cImport`; translate-c is the
+// `translate_c` package now (Aro-based), driven from the build graph.
+const Translator = @import("translate_c").Translator;
+
+/// Zig bindings for a C header, wired onto `mod` as the import `import_name`.
+/// This is what `@cImport(@cInclude(...))` did inside the Zig source before
+/// Zig 0.17; the source now does `@import(import_name)`.
+///
+/// `@cImport` took its include paths and macros from the module that
+/// contained it. A translate-c run does not: it gets its own, so every path
+/// and macro the header needs is repeated here. `system_includes` is the
+/// target's libc headers where Zig ships none (NDK sysroot on Android,
+/// emscripten sysroot on wasm); empty on desktop.
+const CBindings = struct {
+    import_name: []const u8,
+    header: std.Build.LazyPath,
+    include_dir: std.Build.LazyPath,
+    system_includes: []const std.Build.LazyPath = &.{},
+    macros: []const []const u8 = &.{},
+    /// Steps that must run before the header is translated (the emsdk setup
+    /// that populates the emscripten sysroot).
+    wait_for: ?*std.Build.Step = null,
+};
+
+fn addCBindings(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    c: CBindings,
+) void {
+    const t: Translator = .init(b.dependency("translate_c", .{}), .{
+        .name = c.import_name,
+        .c_source_file = c.header,
+        .target = target,
+        .optimize = optimize,
+    });
+    t.addIncludePath(c.include_dir);
+    for (c.system_includes) |p| t.addSystemIncludePath(p);
+    for (c.macros) |m| t.defineCMacro(m, null);
+    if (c.wait_for) |step| t.run.step.dependOn(step);
+    mod.addImport(c.import_name, t.mod);
+}
+
+/// `stb_c`: stb_image + stb_truetype declarations (`src/stb_shim.h`), imported
+/// by `src/gfx/texture.zig`. The implementations are the `stb_*_impl.c` TUs.
+fn addStbBindings(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    system_includes: []const std.Build.LazyPath,
+    wait_for: ?*std.Build.Step,
+) void {
+    addCBindings(b, mod, target, optimize, .{
+        .import_name = "stb_c",
+        .header = b.path("src/stb_shim.h"),
+        .include_dir = b.path("src"),
+        .system_includes = system_includes,
+        .wait_for = wait_for,
+    });
+}
+
+/// `miniaudio_c`: miniaudio's declarations, imported by `src/audio_device.zig`.
+/// `macros` must be the ones `miniaudio.c` is compiled with: they select the
+/// backends, and with them the layout of `ma_device`.
+fn addMiniaudioBindings(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    system_includes: []const std.Build.LazyPath,
+    macros: []const []const u8,
+    wait_for: ?*std.Build.Step,
+) void {
+    addCBindings(b, mod, target, optimize, .{
+        .import_name = "miniaudio_c",
+        .header = b.path("libs/miniaudio/miniaudio.h"),
+        .include_dir = b.path("libs/miniaudio"),
+        .system_includes = system_includes,
+        .macros = macros,
+        .wait_for = wait_for,
+    });
+}
 
 /// True when `t` is a native desktop OS (matches the shared sdl_gamepad source's
 /// comptime `is_desktop`): only there are the SDL `extern`s referenced and SDL
@@ -208,12 +292,18 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     gfx_mod.addImport("zbgfx", zbgfx_mod);
-    // `@cInclude("stb_shim.h")` in gfx/texture.zig needs src/ on the
-    // include path to find stb_shim.h → stb_image.h.
+    // The stb C TUs below include stb_image.h / stb_truetype.h from src/.
     gfx_mod.addIncludePath(b.path("src"));
+    // `stb_c` for gfx/texture.zig: stb_shim.h translated to Zig. On Android
+    // the translation needs the NDK sysroot for Bionic's headers.
+    const ndk_includes: []const std.Build.LazyPath = if (ndk) |n|
+        &.{ b.graph.cwdRelativePath(n.inc_common), b.graph.cwdRelativePath(n.inc_arch) }
+    else
+        &.{};
+    addStbBindings(b, gfx_mod, target, optimize, b.graph.arena.dupe(std.Build.LazyPath, ndk_includes) catch @panic("OOM"), null);
 
-    // Android: stb_image_impl.c (and the translate-c `@cImport` of
-    // stb_shim.h in gfx/texture.zig) need the NDK sysroot system-includes
+    // Android: stb_image_impl.c (like the translation of
+    // stb_shim.h above) needs the NDK sysroot system-includes
     // to find Bionic's <stdlib.h>/<string.h> etc., exactly like the
     // bgfx/bx/bimg C++ compile above. Apply the SAME `addAndroidSysroot`
     // helper. This MUST run BEFORE `addCSourceFile` so the include paths
@@ -231,7 +321,7 @@ pub fn build(b: *std.Build) void {
     // `gfx/font.zig`'s `decodeFont`. Same shape as stb_image above: a
     // single-header C lib with its implementation macro in a dedicated
     // `_impl.c`, while `stb_shim.h` pulls the declarations into the
-    // translate-c `@cImport`. Mirrors the sokol backend's wiring.
+    // `stb_c` bindings. Mirrors the sokol backend's wiring.
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_truetype_impl.c"), .flags = &.{} });
 
     // Shared windowless-SDL desktop gamepad source (core#28). One copy lives
@@ -428,7 +518,7 @@ pub fn build(b: *std.Build) void {
     audio_mod.addImport("labelle_android", labelle_android_mod);
     if (!is_android) {
         // ── miniaudio playback device (#297) — desktop only ─────────
-        wireMiniaudio(b, audio_mod, target.result.os.tag);
+        wireMiniaudio(b, audio_mod, target, optimize);
         // Desktop `loadMusicAsset` decodes MP3/OGG/WAV and resamples to the
         // device rate in-process (#213).
         audio_mod.addImport("labelle-audio-decode", labelle_audio_decode_mod);
@@ -1228,7 +1318,7 @@ pub fn build(b: *std.Build) void {
     // outside it and fails to compile.
     //
     // The module mirrors `gfx_mod`'s wiring because font.zig pulls in
-    // texture.zig (labelle-core + the stb translate-c `@cImport`) and
+    // texture.zig (labelle-core + the `stb_c` bindings) and
     // programs.zig (zbgfx). Native-only, and linked against the bgfx
     // artifact, for the same reason as `gfx_run`: the tests drive pure
     // CPU code, but the module carries bgfx symbols that have to
@@ -1246,6 +1336,7 @@ pub fn build(b: *std.Build) void {
         // now carries the `labelle_android` colour matrix (#155).
         font_test_mod.addImport("labelle_android", labelle_android_mod);
         font_test_mod.addIncludePath(b.path("src"));
+        addStbBindings(b, font_test_mod, target, optimize, &.{}, null);
         font_test_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = &.{} });
         font_test_mod.addCSourceFile(.{ .file = b.path("src/stb_truetype_impl.c"), .flags = &.{} });
 
@@ -1524,7 +1615,7 @@ pub fn build(b: *std.Build) void {
     audio_test_mod.addImport("labelle-audio-decode", labelle_audio_host_dep.module("labelle-audio-decode"));
     // No `labelle_android` import here: `audio.zig` names it only inside its
     // dead `is_android` comptime branch, which Sema never reaches on the host.
-    wireMiniaudio(b, audio_test_mod, host_target.result.os.tag);
+    wireMiniaudio(b, audio_test_mod, host_target, optimize);
     const audio_tests = b.addTest(.{ .root_module = audio_test_mod });
     const run_audio_tests = b.addRunArtifact(audio_tests);
     // `loadMusicAsset` reads `assets/<name>` relative to the working
@@ -1590,7 +1681,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
         "emsdk_sysroot",
         "Path to the emscripten sysroot 'include' dir for the wasm C/C++ compiles (defaults to EMSDK's, else the emsdk package's)",
     );
-    const emcc_name = if (builtin.os.tag == .windows) "emcc.bat" else "emcc";
+    const emcc_name = if (builtin.target.os.tag == .windows) "emcc.bat" else "emcc";
 
     const BuildFs = struct {
         b: *std.Build,
@@ -1739,6 +1830,11 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     gfx_mod.addIncludePath(b.path("src"));
     // Package (or overridden) emscripten sysroot for stb_image's `<stdlib.h>` etc.
     gfx_mod.addSystemIncludePath(emsdk_sysroot_lp);
+    // `stb_c` for gfx/texture.zig, translated against the same sysroot (and
+    // after the emsdk setup that fills it).
+    const emsdk_setup_step: ?*std.Build.Step = if (emsdk_setup) |setup| &setup.step else null;
+    const sysroot_includes = b.graph.arena.dupe(std.Build.LazyPath, &.{emsdk_sysroot_lp}) catch @panic("OOM");
+    addStbBindings(b, gfx_mod, target, optimize, sysroot_includes, emsdk_setup_step);
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = &.{} });
     // stb_truetype baker, same as the desktop/Android graph above — the
     // wasm build needs it too, since `gfx/font.zig` is part of gfx_mod on
@@ -1794,8 +1890,8 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     // miniaudio device as desktop (`audio_device.zig`); miniaudio is compiled
     // with ONLY its Web Audio backend (a ScriptProcessorNode, so no
     // AudioWorklet, SharedArrayBuffer or COOP/COEP headers), and `web_audio.c`
-    // fetches + decodes music assets in the browser. The macros are module-wide
-    // so the `@cImport` of miniaudio.h sees what miniaudio.c is built with.
+    // fetches + decodes music assets in the browser. The same macros go to
+    // the `miniaudio_c` bindings, so they describe what miniaudio.c is built with.
     const labelle_audio_dep = b.dependency("labelle_audio", .{ .target = target, .optimize = optimize });
     const audio_mod = b.addModule("audio", .{
         .root_source_file = b.path("src/audio.zig"),
@@ -1809,6 +1905,10 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     audio_mod.addIncludePath(b.path("libs/miniaudio"));
     audio_mod.addCMacro("MA_ENABLE_ONLY_SPECIFIC_BACKENDS", "1");
     audio_mod.addCMacro("MA_ENABLE_WEBAUDIO", "1");
+    addMiniaudioBindings(b, audio_mod, target, optimize, sysroot_includes, &.{
+        "MA_ENABLE_ONLY_SPECIFIC_BACKENDS",
+        "MA_ENABLE_WEBAUDIO",
+    }, emsdk_setup_step);
     // gnu99, not desktop's c99: miniaudio's Web Audio backend uses EM_ASM,
     // which emscripten refuses in strict -std=c* modes. No UBSan: zig adds it
     // to C in Debug, and emcc's link has no zig UBSan runtime to resolve
@@ -2002,8 +2102,10 @@ fn addHeapGuard(b: *std.Build, test_step: *std.Build.Step, optimize: std.lang.Op
 /// per-OS system libraries its native backends need, to `mod`. Gated on
 /// `os_tag` so the backend still builds for Linux / Windows (and
 /// cross-compiles) instead of hard-linking macOS-only frameworks.
-fn wireMiniaudio(b: *std.Build, mod: *std.Build.Module, os_tag: std.Target.Os.Tag) void {
+fn wireMiniaudio(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) void {
+    const os_tag = target.result.os.tag;
     mod.addIncludePath(b.path("libs/miniaudio"));
+    addMiniaudioBindings(b, mod, target, optimize, &.{}, &.{}, null);
     mod.addCSourceFile(.{
         .file = b.path("libs/miniaudio/miniaudio.c"),
         .flags = &.{"-std=c99"},
@@ -2046,7 +2148,7 @@ fn createEmsdkStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.
     // no configure-time `getPath`). Absolute, as before: emsdk locates its own
     // install from the path it was started with.
     const step = std.Build.Step.Run.create(b, "emsdk");
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         step.addFileArg2(emsdk.path("emsdk.bat"), .{ .make_absolute = true });
     } else {
         step.addArg("bash");
