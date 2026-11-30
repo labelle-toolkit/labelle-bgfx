@@ -468,6 +468,15 @@ pub fn build(b: *std.Build) void {
         const gfx_lib_dep = b.dependency("labelle_gfx", .{ .target = target, .optimize = optimize });
         const m = gfx_lib_dep.module("labelle-gfx");
         m.addImport("labelle-core", core_mod); // unify the core diamond onto bgfx's pin
+        // labelle-gfx's sub-packages that import core by name (camera) must
+        // follow, or the compile holds two `labelle-core` modules. With two
+        // different core releases that only cost a second copy; when both
+        // resolve to the same source tree (`zig build --fork=<core checkout>`,
+        // which replaces every core version in the graph) Zig rejects it:
+        // "file exists in modules 'labelle_core' and 'labelle-core'".
+        for (m.import_table.values()) |sub| {
+            if (sub.import_table.contains("labelle-core")) sub.addImport("labelle-core", core_mod);
+        }
         break :blk m;
     };
 
