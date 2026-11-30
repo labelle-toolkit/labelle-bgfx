@@ -27,7 +27,7 @@ pub const VideoBackend = struct {
         used: bool = false,
     };
 
-    var slots: [MAX]Slot = [_]Slot{.{}} ** MAX;
+    var slots: [MAX]Slot = @splat(.{});
     const alloc = std.heap.c_allocator;
 
     fn freeSlot() ?usize {

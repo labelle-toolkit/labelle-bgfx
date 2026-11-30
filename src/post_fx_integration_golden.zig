@@ -102,9 +102,9 @@ fn stack() []const gfx_lib.PostPass {
     const crt = gfx_lib.PostPass{ .kind = .crt, .uniforms = .{ .scalar0 = 0.18, .scalar1 = 0.40, .scalar2 = 0.30, .scalar3 = 0.004 } };
     const vignette = gfx_lib.PostPass{ .kind = .vignette, .uniforms = .{ .scalar0 = 0.55, .scalar1 = 0.35 } };
     const S = struct {
-        var single = [_]gfx_lib.PostPass{undefined} ** 1;
-        var pair = [_]gfx_lib.PostPass{undefined} ** 2;
-        var triple = [_]gfx_lib.PostPass{undefined} ** 3;
+        var single: [1]gfx_lib.PostPass = undefined;
+        var pair: [2]gfx_lib.PostPass = undefined;
+        var triple: [3]gfx_lib.PostPass = undefined;
     };
     return switch (options.variant) {
         1 => blk: {

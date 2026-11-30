@@ -68,7 +68,7 @@ pub const FONT_ATLAS_H = FONT_CHAR_H;
 const font_data: [FONT_NUM_CHARS][8]u8 = generateFontData();
 
 fn generateFontData() [FONT_NUM_CHARS][8]u8 {
-    var data: [FONT_NUM_CHARS][8]u8 = [_][8]u8{[_]u8{0} ** 8} ** FONT_NUM_CHARS;
+    var data: [FONT_NUM_CHARS][8]u8 = @splat(@splat(0));
 
     // ! (33)
     data[33 - 32] = .{ 0x18, 0x18, 0x18, 0x18, 0x18, 0x00, 0x18, 0x00 };
@@ -214,7 +214,7 @@ fn generateFontData() [FONT_NUM_CHARS][8]u8 {
 /// the built-in face can be asserted on the host with no GPU in the
 /// picture — the TTF work below must not perturb a single one of them.
 pub fn buildBuiltinAtlasPixels() [FONT_ATLAS_W * FONT_ATLAS_H * 4]u8 {
-    var pixels: [FONT_ATLAS_W * FONT_ATLAS_H * 4]u8 = [_]u8{0} ** (FONT_ATLAS_W * FONT_ATLAS_H * 4);
+    var pixels: [FONT_ATLAS_W * FONT_ATLAS_H * 4]u8 = @splat(0);
 
     for (0..FONT_NUM_CHARS) |ch| {
         const glyph = font_data[ch];
@@ -869,7 +869,7 @@ const CatalogFontSlot = struct {
 };
 
 var catalog_fonts: [MAX_CATALOG_FONTS]?CatalogFontSlot =
-    [_]?CatalogFontSlot{null} ** MAX_CATALOG_FONTS;
+    @splat(null);
 
 /// Copy `decoded`'s metrics into a free slot, keyed by the uploaded
 /// atlas's texture index.

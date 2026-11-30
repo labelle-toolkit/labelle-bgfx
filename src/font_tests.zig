@@ -442,7 +442,7 @@ fn resetRegistry() void {
 /// resolved face can be told apart from another registration's.
 fn fakeDecoded(advance: f32) font.DecodedFont {
     const S = struct {
-        var bitmap = [_]u8{0} ** 4;
+        var bitmap: [4]u8 = @splat(0);
         var glyphs: [2]font.Glyph = undefined;
         const index = [_]font.CodepointEntry{
             .{ .codepoint = ' ', .glyph_index = 0 },

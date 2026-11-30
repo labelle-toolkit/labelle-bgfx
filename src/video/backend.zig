@@ -60,7 +60,7 @@ pub const VideoBackend = struct {
         music_id: u32 = 0, // 0 = no audio track / no audio backend
     };
 
-    var slots: [MAX]Slot = [_]Slot{.{}} ** MAX;
+    var slots: [MAX]Slot = @splat(.{});
     const alloc = heap.allocator;
 
     fn freeSlot() ?usize {

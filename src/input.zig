@@ -136,13 +136,13 @@ const em = if (is_wasm) struct {
 // wasm mouse state, written by the HTML5 callbacks (async), read/latched in
 // `newFrame`. Kept separate from `mouse_down[]` (the frame-latched state) so a
 // press+release landing in the same frame is still observed as a click edge.
-var wasm_mouse_down: [MAX_MOUSE_BUTTONS]bool = [_]bool{false} ** MAX_MOUSE_BUTTONS;
+var wasm_mouse_down: [MAX_MOUSE_BUTTONS]bool = @splat(false);
 // Edge accumulators: a mousedown+mouseup that both land BETWEEN two `newFrame`s
 // leaves `wasm_mouse_down` back at its old level, so a level-diff alone would
 // miss the click for the engine's polling getters (isMouseButtonPressed/Released).
 // The callbacks set these on each edge; `newFrame` ORs them in, then clears them.
-var wasm_mouse_pressed_accum: [MAX_MOUSE_BUTTONS]bool = [_]bool{false} ** MAX_MOUSE_BUTTONS;
-var wasm_mouse_released_accum: [MAX_MOUSE_BUTTONS]bool = [_]bool{false} ** MAX_MOUSE_BUTTONS;
+var wasm_mouse_pressed_accum: [MAX_MOUSE_BUTTONS]bool = @splat(false);
+var wasm_mouse_released_accum: [MAX_MOUSE_BUTTONS]bool = @splat(false);
 var wasm_wheel_accum: f32 = 0;
 
 // wasm keyboard down-state (#16). The desktop path live-polls GLFW for
@@ -153,9 +153,9 @@ var wasm_wheel_accum: f32 = 0;
 // frames would set the slot then have it wiped. Mirror the mouse edge fix:
 // accumulate edges here in the callbacks and OR them into `keys_pressed`/
 // `keys_released` in `newFrame`'s wasm branch (then clear).
-var wasm_key_down: [MAX_KEYS]bool = [_]bool{false} ** MAX_KEYS;
-var wasm_key_pressed_accum: [MAX_KEYS]bool = [_]bool{false} ** MAX_KEYS;
-var wasm_key_released_accum: [MAX_KEYS]bool = [_]bool{false} ** MAX_KEYS;
+var wasm_key_down: [MAX_KEYS]bool = @splat(false);
+var wasm_key_pressed_accum: [MAX_KEYS]bool = @splat(false);
+var wasm_key_released_accum: [MAX_KEYS]bool = @splat(false);
 
 // wasm touch state: the primary pointer, the deferred tap and the pinch
 // (`web_touch.zig`, host-tested), fed by the HTML5 touch callbacks below.
@@ -301,12 +301,12 @@ const use_sdl_gamepad = gamepad_enabled and sdl_gp.is_desktop;
 const MAX_KEYS = 512;
 const MAX_MOUSE_BUTTONS = 8;
 
-var keys_pressed: [MAX_KEYS]bool = [_]bool{false} ** MAX_KEYS;
-var keys_released: [MAX_KEYS]bool = [_]bool{false} ** MAX_KEYS;
+var keys_pressed: [MAX_KEYS]bool = @splat(false);
+var keys_released: [MAX_KEYS]bool = @splat(false);
 
-var mouse_down: [MAX_MOUSE_BUTTONS]bool = [_]bool{false} ** MAX_MOUSE_BUTTONS;
-var mouse_pressed: [MAX_MOUSE_BUTTONS]bool = [_]bool{false} ** MAX_MOUSE_BUTTONS;
-var mouse_released: [MAX_MOUSE_BUTTONS]bool = [_]bool{false} ** MAX_MOUSE_BUTTONS;
+var mouse_down: [MAX_MOUSE_BUTTONS]bool = @splat(false);
+var mouse_pressed: [MAX_MOUSE_BUTTONS]bool = @splat(false);
+var mouse_released: [MAX_MOUSE_BUTTONS]bool = @splat(false);
 
 var mouse_x: f32 = 0;
 var mouse_y: f32 = 0;
@@ -345,8 +345,8 @@ var pointer_down_prev: bool = false;
 // this is additive, and is what `getTouchCount`/`getTouchX`/`getTouchY` report
 // so the camera's two-finger pinch-zoom + one-finger pan work on touch (#302).
 var android_touch_count: usize = 0;
-var android_touch_x: [10]f32 = [_]f32{0} ** 10;
-var android_touch_y: [10]f32 = [_]f32{0} ** 10;
+var android_touch_x: [10]f32 = @splat(0);
+var android_touch_y: [10]f32 = @splat(0);
 
 var glfw_window: if (no_glfw) ?*anyopaque else ?*glfw.Window = null;
 
@@ -774,10 +774,10 @@ fn charCallback(_: *glfw.Window, codepoint: u32) callconv(.c) void {
 /// On Android the GLFW poll is skipped (no zglfw); touch state will be
 /// fed by the NativeActivity glue in phase 3.
 pub fn newFrame() void {
-    keys_pressed = [_]bool{false} ** MAX_KEYS;
-    keys_released = [_]bool{false} ** MAX_KEYS;
-    mouse_pressed = [_]bool{false} ** MAX_MOUSE_BUTTONS;
-    mouse_released = [_]bool{false} ** MAX_MOUSE_BUTTONS;
+    keys_pressed = @splat(false);
+    keys_released = @splat(false);
+    mouse_pressed = @splat(false);
+    mouse_released = @splat(false);
     mouse_wheel = 0;
 
     if (is_android) {
@@ -829,8 +829,8 @@ pub fn newFrame() void {
             if (wasm_mouse_released_accum[b] or (!cur and mouse_down[b])) mouse_released[b] = true;
             mouse_down[b] = cur;
         }
-        wasm_mouse_pressed_accum = [_]bool{false} ** MAX_MOUSE_BUTTONS;
-        wasm_mouse_released_accum = [_]bool{false} ** MAX_MOUSE_BUTTONS;
+        wasm_mouse_pressed_accum = @splat(false);
+        wasm_mouse_released_accum = @splat(false);
         mouse_wheel = wasm_wheel_accum;
         wasm_wheel_accum = 0;
         // Latch the async keyboard edges accumulated by the key callbacks into
@@ -1203,9 +1203,9 @@ const TRIGGER_BUTTON_THRESHOLD: f32 = 0.0;
 // `newFrame` (mirrors the keyboard/mouse `*_pressed` pattern). Desktop-only;
 // the Android path uses `agp`'s own edge state.
 var gp_prev_down: [MAX_GAMEPADS][CANON_BUTTON_COUNT]bool =
-    [_][CANON_BUTTON_COUNT]bool{[_]bool{false} ** CANON_BUTTON_COUNT} ** MAX_GAMEPADS;
+    @splat(@splat(false));
 var gp_pressed: [MAX_GAMEPADS][CANON_BUTTON_COUNT]bool =
-    [_][CANON_BUTTON_COUNT]bool{[_]bool{false} ** CANON_BUTTON_COUNT} ** MAX_GAMEPADS;
+    @splat(@splat(false));
 
 /// Canonical button → GLFW gamepad button, or null when the canonical code is
 /// an analog-trigger button (10/12, derived from the axes) or has no GLFW
@@ -1247,8 +1247,8 @@ fn snapshotGamepads() void {
     while (g < MAX_GAMEPADS) : (g += 1) {
         const state = glfw.getGamepadState(@enumFromInt(g)) catch {
             // Not a mapped gamepad (or disconnected): clear edges + prev.
-            gp_pressed[g] = [_]bool{false} ** CANON_BUTTON_COUNT;
-            gp_prev_down[g] = [_]bool{false} ** CANON_BUTTON_COUNT;
+            gp_pressed[g] = @splat(false);
+            gp_prev_down[g] = @splat(false);
             continue;
         };
         var b: u32 = 0;

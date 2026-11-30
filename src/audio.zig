@@ -536,8 +536,8 @@ test "loadMusicAsset returns 0 for an asset that isn't there" {
 }
 
 test "loadMusicAsset returns 0 for a name too long for its path buffer" {
-    const long = "m" ** 600;
-    try testing.expectEqual(@as(u32, 0), loadMusicAsset(long));
+    const long: [600]u8 = @splat('m');
+    try testing.expectEqual(@as(u32, 0), loadMusicAsset(&long));
 }
 
 test "loadMusicAssetAsync reports a missing asset as 0 once the worker is done" {
@@ -552,9 +552,9 @@ test "loadMusicAssetAsync reports a missing asset as 0 once the worker is done" 
 
 test "loadMusicAssetAsync refuses a name longer than its buffer" {
     var load: MusicAssetLoad = .{};
-    try testing.expect(!loadMusicAssetAsync(&load, "m" ** 300));
+    try testing.expect(!loadMusicAssetAsync(&load, &@as([300]u8, @splat('m'))));
     // No room left for the NUL terminator.
-    try testing.expect(!loadMusicAssetAsync(&load, "m" ** 256));
+    try testing.expect(!loadMusicAssetAsync(&load, &@as([256]u8, @splat('m'))));
 }
 
 test "MusicAssetLoad.wait joins the worker and returns its result" {

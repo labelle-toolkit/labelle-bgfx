@@ -391,7 +391,7 @@ fn screenShot(
     };
     defer _ = std.c.fclose(file);
 
-    var hdr = [_]u8{0} ** 18;
+    var hdr: [18]u8 = @splat(0);
     hdr[2] = 2; // uncompressed true-color
     hdr[12] = @truncate(width);
     hdr[13] = @truncate(width >> 8);

@@ -82,10 +82,10 @@ pub fn samplerFlags(filter: TextureFilter) u64 {
 
 /// Texture handle storage: maps our Texture.id to bgfx TextureHandle.
 const MAX_TEXTURES = 512;
-var texture_handles: [MAX_TEXTURES]bgfx.TextureHandle = [_]bgfx.TextureHandle{.{ .idx = std.math.maxInt(u16) }} ** MAX_TEXTURES;
+var texture_handles: [MAX_TEXTURES]bgfx.TextureHandle = @splat(.{ .idx = std.math.maxInt(u16) });
 /// Pixel data backing each texture (decoded RGBA8 pixels, owned).
 /// Stored so we can free on unload/shutdown. null means no decoded data.
-var texture_pixel_data: [MAX_TEXTURES]?[]u8 = [_]?[]u8{null} ** MAX_TEXTURES;
+var texture_pixel_data: [MAX_TEXTURES]?[]u8 = @splat(null);
 
 /// Look up the raw bgfx handle backing a pool id (used by `gfx.drawMesh` to
 /// bind a `Texture` returned by `uploadTexture`/`createTexture2D` — e.g. a Spine
