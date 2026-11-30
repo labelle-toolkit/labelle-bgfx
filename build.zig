@@ -151,10 +151,9 @@ fn configureEnv(b: *std.Build, key: []const u8) ?[]const u8 {
 
 /// Absolute path of `sub_path` inside the fetched package `dep`, as a string
 /// known at configure time. This is what `dep.path(sub_path).getPath(b)` gave
-/// before Zig 0.17 removed `LazyPath.getPath`. Only for the places that cannot
-/// take a `LazyPath`: an environment variable's value, and a string option
-/// forwarded to another package. Everything else passes `dep.path(...)` to
-/// the step, which resolves it at make time.
+/// before Zig 0.17 removed `LazyPath.getPath`. Only for a place that cannot
+/// take a `LazyPath`: an environment variable's value (EM_CONFIG). Everything
+/// else passes `dep.path(...)` to the step, which resolves it at make time.
 ///
 /// A package root is relative to the directory `zig build` runs in (packages
 /// live in the project's `zig-pkg/`), so it is made absolute here: the value
@@ -1726,11 +1725,10 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     // nothing to run).
     //
     // `emcc_exe` is a LazyPath handed to the Run step, which resolves it at
-    // make time. `em_config` and `default_sysroot_str` stay strings: one is an
-    // environment variable's value, the other a string option of the zbgfx
-    // package, and neither can carry a LazyPath (see `depPathString`).
+    // make time, and so is the sysroot (zbgfx's `emsdk_sysroot` is a LazyPath
+    // option). Only `em_config` stays a string: it is an environment
+    // variable's value, which cannot carry a LazyPath (see `depPathString`).
     var default_sysroot: std.Build.LazyPath = undefined;
-    var default_sysroot_str: []const u8 = undefined;
     var emcc_exe: std.Build.LazyPath = undefined;
     var em_config: []const u8 = undefined;
     var emsdk_setup: ?*std.Build.Step.Run = null;
@@ -1744,7 +1742,6 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
             // a cold one is left alone; otherwise fill it now (#823).
             if (emsdk_sysroot_override == null) emsdk_source.ensureSysroot(b, ext);
             default_sysroot = b.graph.cwdRelativePath(ext.sysroot);
-            default_sysroot_str = ext.sysroot;
             emcc_exe = b.graph.cwdRelativePath(emsdk_source.toolPath(b.allocator, ext.root, emcc_name) catch @panic("OOM"));
             em_config = b.pathJoin(&.{ ext.root, ".emscripten" });
         },
@@ -1762,7 +1759,6 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
             const emsdk_dep = b.dependencyLazy("emsdk", .{}) catch {
                 emsdk_pending = true;
                 default_sysroot = b.path("emsdk-not-fetched-yet");
-                default_sysroot_str = "emsdk-not-fetched-yet";
                 emcc_exe = b.path("emsdk-not-fetched-yet");
                 em_config = "";
                 break :emsdk;
@@ -1773,15 +1769,13 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
             // already activated).
             emsdk_setup = emSdkSetupStep(b, emsdk_dep);
             default_sysroot = emsdk_dep.path("upstream/emscripten/cache/sysroot/include");
-            default_sysroot_str = depPathString(b, emsdk_dep, "upstream/emscripten/cache/sysroot/include");
             emcc_exe = emsdk_dep.path(b.fmt("upstream/emscripten/{s}", .{emcc_name}));
             em_config = depPathString(b, emsdk_dep, ".emscripten");
         },
     }
 
-    // String form (zbgfx's `.emsdk_sysroot` option) + LazyPath form
-    // (`addSystemIncludePath`), unless `-Demsdk_sysroot` overrides both.
-    const emsdk_sysroot_str: []const u8 = emsdk_sysroot_override orelse default_sysroot_str;
+    // The sysroot for zbgfx's `.emsdk_sysroot` option and our own
+    // `addSystemIncludePath`, unless `-Demsdk_sysroot` overrides it.
     const emsdk_sysroot_lp: std.Build.LazyPath = if (emsdk_sysroot_override) |p|
         b.graph.cwdRelativePath(p)
     else
@@ -1796,7 +1790,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
         .target = target,
         .optimize = optimize,
         .with_shaderc = false,
-        .emsdk_sysroot = emsdk_sysroot_str,
+        .emsdk_sysroot = emsdk_sysroot_lp,
     });
     const zbgfx_mod = zbgfx_dep.module("zbgfx");
     const bgfx_artifact = zbgfx_dep.artifact("bgfx");
