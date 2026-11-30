@@ -625,7 +625,7 @@ fn submitProgram(view: bgfx.ViewId, program: bgfx.ProgramHandle) void {
 // by `resetViewModes` from `window.beginFrame`) rather than once per process:
 // that stays correct across `bgfx.reset` and a recreated context (Android
 // surface loss, `shutdownPrograms`), and costs one call per view per frame.
-var sequential_views = std.StaticBitSet(256).initEmpty();
+var sequential_views: std.bit_set.Static(256) = .empty;
 
 fn ensureSequential(view: bgfx.ViewId) void {
     if (sequential_views.isSet(view)) return;
@@ -636,7 +636,7 @@ fn ensureSequential(view: bgfx.ViewId) void {
 /// Forget which views were put in `.Sequential` mode, so the next submit to
 /// each sets it again. Called at every frame start by `window.beginFrame`.
 pub fn resetViewModes() void {
-    sequential_views = std.StaticBitSet(256).initEmpty();
+    sequential_views = .empty;
 }
 
 // The guard for the above that cannot pass by luck. The defect was an
@@ -648,7 +648,7 @@ pub fn resetViewModes() void {
 // mocked renderer could not see a call site.
 test "program handles cross into C as u16, never as a by-value struct (labelle-bgfx#65)" {
     const info = @typeInfo(@TypeOf(bgfx_submit)).@"fn";
-    try std.testing.expectEqual(u16, info.params[1].type.?);
+    try std.testing.expectEqual(u16, info.param_types[1].?);
     // Count CODE lines that call it — a line whose first non-blank text is a
     // `//` comment (like this one) or a string literal is not a call site.
     const src = @embedFile("programs.zig");

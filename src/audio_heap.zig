@@ -4,6 +4,6 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const on_emscripten = builtin.os.tag == .emscripten;
+pub const on_emscripten = builtin.target.os.tag == .emscripten;
 
 pub const allocator: std.mem.Allocator = if (on_emscripten) std.heap.c_allocator else std.heap.page_allocator;

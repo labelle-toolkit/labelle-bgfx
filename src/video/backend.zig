@@ -32,7 +32,7 @@ const desktop = @import("desktop.zig");
 const android = @import("labelle_android").video;
 const android_audio = android;
 
-const is_android = builtin.abi == .android or builtin.abi == .androideabi;
+const is_android = builtin.target.abi == .android or builtin.target.abi == .androideabi;
 const Decoder = if (is_android) android.VideoDecoder else desktop.VideoDecoder;
 
 // Android asset access: the bgfx Android shell exposes the running
@@ -186,7 +186,7 @@ pub const VideoBackend = struct {
             }
         } else {
             var pathbuf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&pathbuf, "assets/{s}", .{name}) catch return 0;
+            const path = std.mem.print(&pathbuf, "assets/{s}", .{name}) catch return 0;
             const info = desktop.probe(alloc, path) orelse return 0;
             const dec = desktop.VideoDecoder.open(alloc, path, info.w, info.h, info.fps) catch return 0;
             const pl = Player.init(alloc, dec, info.fps) catch return 0;

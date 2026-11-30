@@ -55,7 +55,7 @@ fn wasmLog(
 ) void {
     _ = scope;
     var buf: [512]u8 = undefined;
-    const line = std.fmt.bufPrintZ(&buf, "[" ++ level.asText() ++ "] " ++ format, args) catch return;
+    const line = std.mem.printSentinel(&buf, "[" ++ level.asText() ++ "] " ++ format, args, 0) catch return;
     emscripten_console_log(line.ptr);
 }
 

@@ -336,8 +336,8 @@ test "initRetryRenderer: no retry on macOS, whatever was requested" {
 
 test "hasShaderVariants: exactly the shipped set (mtl/spv/essl/glsl)" {
     // Every RendererType, so a new bgfx renderer can't slip past this table.
-    inline for (@typeInfo(RendererType).@"enum".fields) |f| {
-        const r: RendererType = @enumFromInt(f.value);
+    inline for (@typeInfo(RendererType).@"enum".field_names) |field_name| {
+        const r = @field(RendererType, field_name);
         const expected = switch (r) {
             .Metal, .Vulkan, .OpenGLES, .OpenGL => true,
             else => false,

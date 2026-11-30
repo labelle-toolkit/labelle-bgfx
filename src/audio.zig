@@ -234,7 +234,7 @@ pub fn loadMusic(path: [:0]const u8) u32 {
 pub fn loadMusicAsset(name: []const u8) u32 {
     if (comptime is_android) return loadMusicAssetAndroid(name);
     var buf: [512]u8 = undefined;
-    const path = std.fmt.bufPrintZ(&buf, "assets/{s}", .{name}) catch return 0;
+    const path = std.mem.printSentinel(&buf, "assets/{s}", .{name}, 0) catch return 0;
     // wasm keeps its old behaviour (no synchronous fetch; returns 0) and
     // doesn't link the decoder.
     // `else` so the desktop decoder is never analyzed on wasm.
@@ -372,7 +372,7 @@ extern fn labelle_web_audio_close(id: c_int) void;
 fn webStart(load: *MusicAssetLoad, name: []const u8) bool {
     if (load.web_id != 0) return false; // still fetching the previous asset
     var buf: [512]u8 = undefined;
-    const url = std.fmt.bufPrintZ(&buf, "assets/{s}", .{name}) catch return false;
+    const url = std.mem.printSentinel(&buf, "assets/{s}", .{name}, 0) catch return false;
     const id = labelle_web_audio_open(url.ptr);
     if (id == 0) return false;
     load.web_id = id;

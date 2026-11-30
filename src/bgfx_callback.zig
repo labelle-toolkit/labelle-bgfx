@@ -515,16 +515,16 @@ test "the pinned zbgfx keeps bgfx's 9-argument screen_shot, not the stale 8" {
     // Read through `zbgfx.callbacks` explicitly, not the local alias: the point
     // is to assert something about the DEPENDENCY, and going through the alias
     // would keep passing if someone quietly re-introduced a local transcription.
-    const params = @typeInfo(@typeInfo(@FieldType(zbgfx.callbacks.CCallbackVtblT, "screen_shot")).pointer.child).@"fn".params;
+    const params = @typeInfo(@typeInfo(@FieldType(zbgfx.callbacks.CCallbackVtblT, "screen_shot")).pointer.child).@"fn".param_types;
     try testing.expectEqual(@as(usize, 9), params.len);
-    try testing.expectEqual(bgfx.TextureFormat, params[5].type.?);
-    try testing.expectEqual(u32, params[7].type.?);
-    try testing.expectEqual(bool, params[8].type.?);
+    try testing.expectEqual(bgfx.TextureFormat, params[5].?);
+    try testing.expectEqual(u32, params[7].?);
+    try testing.expectEqual(bool, params[8].?);
     // `params[6]` is the pixel payload. bgfx types it `const void*`; zbgfx
     // spells that `[*c]u8`. Assert it is still a POINTER rather than pinning the
     // spelling, so an upstream tidy-up to `?*const anyopaque` does not fail a
     // test whose real subject is the argument ORDER.
-    try testing.expect(@typeInfo(params[6].type.?) == .pointer);
+    try testing.expect(@typeInfo(params[6].?) == .pointer);
 }
 
 test "the assert policy defaults to breaking and only 'continue' opts out" {

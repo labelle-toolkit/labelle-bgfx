@@ -113,9 +113,9 @@ const Driver = struct {
         });
         // Guard collisions with released programs even if their lazy creation
         // happens AFTER this material. Derive their schemas from embedded data.
-        inline for (@typeInfo(embedded).@"struct".decls) |decl| {
-            if (comptime std.mem.startsWith(u8, decl.name, "fs_") and std.mem.endsWith(u8, decl.name, "_glsl")) {
-                const legacy = try binary.read(&@field(embedded, decl.name));
+        inline for (@typeInfo(embedded).@"struct".decl_names) |decl_name| {
+            if (comptime std.mem.startsWith(u8, decl_name, "fs_") and std.mem.endsWith(u8, decl_name, "_glsl")) {
+                const legacy = try binary.read(&@field(embedded, decl_name));
                 for (legacy.bindings[0..legacy.len]) |a| for (reflection.bindings[0..reflection.len]) |b| {
                     if (std.mem.eql(u8, a.name, b.name) and (a.kind != b.kind or a.count != b.count)) return error.ParameterShapeMismatch;
                 };

@@ -259,7 +259,7 @@ fn selectGreatestValidNdk(candidates: []const NdkCandidate) ?[]const u8 {
 }
 
 fn ndkHostTag() []const u8 {
-    return switch (builtin.os.tag) {
+    return switch (builtin.target.os.tag) {
         .linux => "linux-x86_64",
         .macos => "darwin-x86_64",
         .windows => "windows-x86_64",
@@ -747,7 +747,7 @@ fn emTool(b: *std.Build, emsdk_opt: ?*std.Build.Dependency, tool: []const u8) Em
     // Windows can't execute the extensionless wrapper — emscripten ships `emcc.bat`
     // there. Match the `.bat` suffix build.zig already appends, and use the SAME
     // resolved name for BOTH the managed probe and the dep fallback so they agree.
-    const actual_tool = if (builtin.os.tag == .windows) b.fmt("{s}.bat", .{tool}) else tool;
+    const actual_tool = if (builtin.target.os.tag == .windows) b.fmt("{s}.bat", .{tool}) else tool;
     switch (emToolPath(b.allocator, configureEnv(b, "EMSDK"), actual_tool, fs)) {
         // `b.allocator` is the build arena, so the absolute slices outlive config.
         .managed => |m| return .{ .exe = b.graph.cwdRelativePath(m.tool), .em_config = m.em_config },
@@ -775,7 +775,7 @@ fn emTool(b: *std.Build, emsdk_opt: ?*std.Build.Dependency, tool: []const u8) Em
 /// Whether `emTool` will take emcc from an external `EMSDK`, i.e. the emsdk
 /// dependency is not needed (assembler#823). Same decision, same probe.
 fn externalEmsdkValid(b: *std.Build) bool {
-    const tool = if (builtin.os.tag == .windows) "emcc.bat" else "emcc";
+    const tool = if (builtin.target.os.tag == .windows) "emcc.bat" else "emcc";
     switch (emToolPath(b.allocator, configureEnv(b, "EMSDK"), tool, BuildFs{ .b = b })) {
         .managed => |m| {
             m.deinit(b.allocator);
@@ -791,7 +791,7 @@ fn externalEmsdkValid(b: *std.Build) bool {
 /// before: emsdk locates its install from the path it was started with.
 fn depActivateStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.Run {
     const run = std.Build.Step.Run.create(b, dep_activate_step_name);
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         run.addFileArg2(emsdk.path("emsdk.bat"), .{ .make_absolute = true });
     } else {
         run.addArg("bash");

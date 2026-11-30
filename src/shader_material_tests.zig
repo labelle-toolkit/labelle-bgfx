@@ -204,8 +204,8 @@ test "shader reflection detects typos, type/count mismatch and malformed binarie
 }
 test "all released GLSL binary schemas remain readable" {
     const shaders = @import("shaders.zig");
-    inline for (@typeInfo(shaders).@"struct".decls) |decl| {
-        if (comptime std.mem.startsWith(u8, decl.name, "fs_") and std.mem.endsWith(u8, decl.name, "_glsl")) _ = try binary.read(&@field(shaders, decl.name));
+    inline for (@typeInfo(shaders).@"struct".decl_names) |decl_name| {
+        if (comptime std.mem.startsWith(u8, decl_name, "fs_") and std.mem.endsWith(u8, decl_name, "_glsl")) _ = try binary.read(&@field(shaders, decl_name));
     }
 }
 
@@ -244,8 +244,8 @@ test "capacity exhaustion is recoverable and zero defaults/matrices pack correct
 }
 test "all supported compiled variants have usable reflected sampler shapes" {
     const shaders = @import("shaders.zig");
-    inline for (@typeInfo(shaders).@"struct".decls) |decl| {
-        if (comptime std.mem.startsWith(u8, decl.name, "fs_")) _ = try binary.read(&@field(shaders, decl.name));
+    inline for (@typeInfo(shaders).@"struct".decl_names) |decl_name| {
+        if (comptime std.mem.startsWith(u8, decl_name, "fs_")) _ = try binary.read(&@field(shaders, decl_name));
     }
 }
 

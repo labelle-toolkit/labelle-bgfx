@@ -1485,7 +1485,7 @@ var last_frame_ns: i128 = 0;
 // Windows game exe (Cursor Bugbot flagged this; `std.time.Timer`/`Instant`
 // aren't available in Zig 0.16 to replace it).
 fn monotonicNs() i128 {
-    switch (builtin.os.tag) {
+    switch (builtin.target.os.tag) {
         .windows => {
             const k32 = struct {
                 extern "kernel32" fn QueryPerformanceCounter(c: *u64) callconv(.winapi) c_int;
@@ -1503,7 +1503,7 @@ fn monotonicNs() i128 {
             const libc = struct {
                 extern "c" fn clock_gettime(clk: c_int, tp: *Timespec) c_int;
             };
-            const clk_id: c_int = switch (builtin.os.tag) {
+            const clk_id: c_int = switch (builtin.target.os.tag) {
                 .macos, .ios, .watchos, .tvos => 6, // _CLOCK_MONOTONIC
                 else => 1, // CLOCK_MONOTONIC (Linux/Android)
             };
