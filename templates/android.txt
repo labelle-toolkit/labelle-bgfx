@@ -45,7 +45,7 @@ fn androidLogFn(
 ) void {
     _ = scope;
     var buf: [1024]u8 = undefined;
-    const text = std.fmt.bufPrintZ(&buf, format, args) catch {
+    const text = std.mem.printSentinel(&buf, format, args, 0) catch {
         _ = __android_log_write(5, "labelle", "(log line truncated)");
         return;
     };
@@ -76,7 +76,7 @@ fn androidLogFn(
 
 {{module_vars}}var g: AssembledGame = undefined;
 {{hooks_init_block}}
-var gpa = std.heap.DebugAllocator(.{}).init;
+var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
 
 // ── Device verification hooks (labelle-assembler#737) ────────────────────
 // The desktop template resolves `LABELLE_FIXED_DT` and `LABELLE_SCREENSHOT_PATH`
@@ -161,7 +161,7 @@ fn loadKnobFile() void {
     if (!android_app.isDebuggable()) return;
     const dir_c = android_app.internalDataPath() orelse return;
     var path_buf: [512]u8 = undefined;
-    const path = std.fmt.bufPrintZ(&path_buf, "{s}/labelle_env", .{std.mem.span(dir_c)}) catch return;
+    const path = std.mem.printSentinel(&path_buf, "{s}/labelle_env", .{std.mem.span(dir_c)}, 0) catch return;
     const fd = std.c.open(path.ptr, .{ .ACCMODE = .RDONLY }, @as(std.c.mode_t, 0));
     if (fd < 0) return;
     defer _ = std.c.close(fd);
@@ -205,7 +205,7 @@ fn knobFromFile(name: []const u8) ?[]const u8 {
 fn resolveScreenshotPath(raw: []const u8) ?[:0]const u8 {
     if (raw.len == 0) return null;
     if (raw[0] == '/') {
-        return std.fmt.bufPrintZ(&screenshot_path_buf, "{s}", .{raw}) catch {
+        return std.mem.printSentinel(&screenshot_path_buf, "{s}", .{raw}, 0) catch {
             std.log.err("LABELLE_SCREENSHOT_PATH too long: {s}", .{raw});
             return null;
         };
@@ -220,7 +220,7 @@ fn resolveScreenshotPath(raw: []const u8) ?[:0]const u8 {
         std.log.err("LABELLE_SCREENSHOT_PATH '{s}' is relative but the activity has no internal data path", .{raw});
         return null;
     };
-    return std.fmt.bufPrintZ(&screenshot_path_buf, "{s}/{s}", .{ std.mem.span(dir_c), raw }) catch {
+    return std.mem.printSentinel(&screenshot_path_buf, "{s}/{s}", .{ std.mem.span(dir_c), raw }, 0) catch {
         std.log.err("LABELLE_SCREENSHOT_PATH too long once resolved: {s}", .{raw});
         return null;
     };
