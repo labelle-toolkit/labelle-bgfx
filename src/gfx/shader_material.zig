@@ -132,7 +132,7 @@ const Driver = struct {
             var info: bgfx.UniformInfo = undefined;
             bgfx.getUniformInfo(handle, &info);
             names[i] = info.name;
-            actual.bindings[i] = .{ .name = std.mem.sliceTo(&names[i], 0), .kind = @intCast(@intFromEnum(info.type)), .count = info.num };
+            actual.bindings[i] = .{ .name = std.mem.sliceTo(&names[i], 0), .kind = @intCast(@backingInt(info.type)), .count = info.num };
             actual.len += 1;
         }
         try binary.validate(actual, desc);
@@ -164,7 +164,7 @@ const Driver = struct {
         bgfx.destroyShader(.{ .idx = shader });
     }
     pub fn uniform(_: Driver, name: [:0]const u8, kind: ?sm.Kind, count: u16) sm.Error!u16 {
-        const handle = bgfx.createUniform(name.ptr, @enumFromInt(binary.kindOf(kind)), count);
+        const handle = bgfx.createUniform(name.ptr, @fromBackingInt(@intCast(binary.kindOf(kind))), count);
         if (handle.idx == 0xffff) return error.UniformCreationFailed;
         return handle.idx;
     }

@@ -722,7 +722,7 @@ fn mouseButtonCallback(_: *glfw.Window, button: glfw.MouseButton, action: glfw.A
     // imgui ahead of the button, so a click with no Shift held is never a
     // Shift+click because of a Shift that came only as a flag earlier.
     if (comptime gui_enabled) imgui.imgui_bridge_mods(@as(c_int, @bitCast(mods)));
-    const b: c_int = @intFromEnum(button);
+    const b: c_int = @backingInt(button);
     if (b < 0) return;
     switch (action) {
         .press => desktop_buttons.record(@intCast(b), true, desktop_pos.buttonEvent()),
@@ -738,7 +738,7 @@ fn mouseButtonCallback(_: *glfw.Window, button: glfw.MouseButton, action: glfw.A
 /// on via `@enumFromInt`), so indexing the arrays by the GLFW code is
 /// correct. `GLFW_KEY_UNKNOWN` (-1) and any code past the table are ignored.
 fn keyCallback(_: *glfw.Window, key: glfw.Key, _: c_int, action: glfw.Action, mods: glfw.Mods) callconv(.c) void {
-    const code: c_int = @intFromEnum(key);
+    const code: c_int = @backingInt(key);
     // Forward to imgui so text fields see Backspace/Enter/Delete/arrows and
     // the Ctrl/Shift/Super modifiers. The bridge maps GLFW→ImGuiKey. Repeat
     // is skipped: imgui auto-repeats from the held-down state + DeltaTime, so
@@ -882,7 +882,7 @@ pub fn newFrame() void {
         // misses (as on wasm); the level catches a change that came with no
         // event.
         for (0..MAX_MOUSE_BUTTONS) |b| {
-            const cur = win.getMouseButton(@enumFromInt(b)) == .press;
+            const cur = win.getMouseButton(@fromBackingInt(@intCast(b))) == .press;
             const e = desktop_pointer.edges(desktop_buttons.pressed[b], desktop_buttons.released[b], cur, mouse_down[b]);
             if (e.pressed) mouse_pressed[b] = true;
             if (e.released) mouse_released[b] = true;
@@ -947,7 +947,7 @@ fn guiButtonDown(button: u32) bool {
     // Desktop: read the live GLFW button state (same source as the engine's
     // `isMouseButtonDown`), so imgui and the engine agree on this frame.
     if (glfw_window) |win| {
-        return win.getMouseButton(@enumFromInt(button)) == .press;
+        return win.getMouseButton(@fromBackingInt(@intCast(button))) == .press;
     }
     return false;
 }
@@ -992,7 +992,7 @@ pub fn isKeyDown(key: u32) bool {
     if (comptime is_wasm) return key < MAX_KEYS and wasm_key_down[key];
     if (no_glfw) return false; // no keyboard on Android (phase 3 touch)
     if (glfw_window) |win| {
-        return win.getKey(@enumFromInt(key)) == .press;
+        return win.getKey(@fromBackingInt(@intCast(key))) == .press;
     }
     return false;
 }
@@ -1022,7 +1022,7 @@ pub fn isMouseButtonDown(button: u32) bool {
     }
     if (comptime is_wasm) return button < MAX_MOUSE_BUTTONS and mouse_down[button];
     if (glfw_window) |win| {
-        return win.getMouseButton(@enumFromInt(button)) == .press;
+        return win.getMouseButton(@fromBackingInt(@intCast(button))) == .press;
     }
     return false;
 }
@@ -1233,10 +1233,10 @@ fn canonToGlfwButton(button: u32) ?glfw.Gamepad.Button {
 
 /// Resolve a canonical button against an already-fetched GLFW gamepad state.
 fn glfwButtonDown(state: glfw.Gamepad.State, button: u32) bool {
-    if (button == 10) return state.axes[@intFromEnum(glfw.Gamepad.Axis.left_trigger)] > TRIGGER_BUTTON_THRESHOLD;
-    if (button == 12) return state.axes[@intFromEnum(glfw.Gamepad.Axis.right_trigger)] > TRIGGER_BUTTON_THRESHOLD;
+    if (button == 10) return state.axes[@backingInt(glfw.Gamepad.Axis.left_trigger)] > TRIGGER_BUTTON_THRESHOLD;
+    if (button == 12) return state.axes[@backingInt(glfw.Gamepad.Axis.right_trigger)] > TRIGGER_BUTTON_THRESHOLD;
     const gb = canonToGlfwButton(button) orelse return false;
-    return state.buttons[@intFromEnum(gb)] == .press;
+    return state.buttons[@backingInt(gb)] == .press;
 }
 
 /// Desktop: snapshot per-gamepad button edges for `isGamepadButtonPressed`.
@@ -1245,7 +1245,7 @@ fn glfwButtonDown(state: glfw.Gamepad.State, button: u32) bool {
 fn snapshotGamepads() void {
     var g: u32 = 0;
     while (g < MAX_GAMEPADS) : (g += 1) {
-        const state = glfw.getGamepadState(@enumFromInt(g)) catch {
+        const state = glfw.getGamepadState(@fromBackingInt(@intCast(g))) catch {
             // Not a mapped gamepad (or disconnected): clear edges + prev.
             gp_pressed[g] = @splat(false);
             gp_prev_down[g] = @splat(false);
@@ -1270,7 +1270,7 @@ pub fn isGamepadAvailable(gamepad: u32) bool {
     // SDL's HIDAPI drivers (Switch/8BitDo raw-HID GLFW can't decode). The
     // Source emits the same canonical numbering as the GLFW path.
     if (comptime use_sdl_gamepad) return sdl_gp.Source.isAvailable(gamepad);
-    return glfw.joystickPresent(@enumFromInt(gamepad));
+    return glfw.joystickPresent(@fromBackingInt(@intCast(gamepad)));
 }
 
 pub fn isGamepadButtonDown(gamepad: u32, button: u32) bool {
@@ -1278,7 +1278,7 @@ pub fn isGamepadButtonDown(gamepad: u32, button: u32) bool {
     if (comptime is_wasm) return false; // no html5 gamepad feed yet
     if (comptime use_sdl_gamepad) return sdl_gp.Source.isButtonDown(gamepad, button);
     if (gamepad >= MAX_GAMEPADS or button >= CANON_BUTTON_COUNT) return false;
-    const state = glfw.getGamepadState(@enumFromInt(gamepad)) catch return false;
+    const state = glfw.getGamepadState(@fromBackingInt(@intCast(gamepad))) catch return false;
     return glfwButtonDown(state, button);
 }
 
@@ -1297,7 +1297,7 @@ pub fn getGamepadAxisValue(gamepad: u32, axis: u32) f32 {
     if (comptime use_sdl_gamepad) return sdl_gp.Source.axisValue(gamepad, axis);
     // Canonical axes 0..5 == GLFW axes 0..5 (LX, LY, RX, RY, LT, RT).
     if (gamepad >= MAX_GAMEPADS or axis >= glfw.Gamepad.Axis.count) return 0;
-    const state = glfw.getGamepadState(@enumFromInt(gamepad)) catch return 0;
+    const state = glfw.getGamepadState(@fromBackingInt(@intCast(gamepad))) catch return 0;
     return state.axes[axis];
 }
 

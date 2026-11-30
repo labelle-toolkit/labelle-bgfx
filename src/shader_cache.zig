@@ -121,7 +121,7 @@ fn makePath(path: [:0]u8) bool {
         const saved = path[i];
         path[i] = 0;
         defer path[i] = saved;
-        if (std.c.mkdir(path[0..i :0].ptr, 0o700) != 0 and std.c._errno().* != @intFromEnum(std.c.E.EXIST)) return false;
+        if (std.c.mkdir(path[0..i :0].ptr, 0o700) != 0 and std.c._errno().* != @backingInt(std.c.E.EXIST)) return false;
     }
     const dir = std.c.opendir(path.ptr) orelse return false;
     _ = std.c.closedir(dir);

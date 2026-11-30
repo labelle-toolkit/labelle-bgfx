@@ -1977,7 +1977,6 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     // populated first.
     if (emsdk_setup) |setup| example_lib.step.dependOn(&setup.step);
 
-
     // emcc link step. Use the emcc from the SAME emsdk whose sysroot the C/C++
     // TUs above include (external EMSDK or the package, `emcc_exe` above), so
     // the example links on any host with no risk of a PATH `emcc` mismatching

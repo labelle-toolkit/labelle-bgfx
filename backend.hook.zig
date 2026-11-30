@@ -225,15 +225,15 @@ pub fn libcTxt(
     sys_include_dir: []const u8,
     crt_dir: []const u8,
 ) ![]u8 {
+    // Zig 0.17: `gcc_dir` is now `cc_dir` and may not be empty on a Linux
+    // target. It is where crtbegin/crtend are looked up; the NDK keeps those
+    // in the per-API lib dir, i.e. `crt_dir`.
     return std.mem.concat(allocator, u8, &.{
         "include_dir=",     include_dir,           "\n",
         "sys_include_dir=", sys_include_dir,       "\n",
         "crt_dir=",         crt_dir,               "\n",
-        "msvc_lib_dir=\n",  "kernel32_lib_dir=\n",
-        // Zig 0.17: `gcc_dir` is now `cc_dir` and may not be empty on a Linux
-        // target. It is where crtbegin/crtend are looked up; the NDK keeps
-        // those in the per-API lib dir, i.e. `crt_dir`.
         "cc_dir=",          crt_dir,               "\n",
+        "msvc_lib_dir=\n",  "kernel32_lib_dir=\n", "",
     });
 }
 
@@ -1112,9 +1112,9 @@ test "libcTxt: body points the compiler at the NDK sysroot (matches the enum blo
         "include_dir=/ndk/sysroot/usr/include\n" ++
             "sys_include_dir=/ndk/sysroot/usr/include/aarch64-linux-android\n" ++
             "crt_dir=/ndk/sysroot/usr/lib/aarch64-linux-android/34\n" ++
+            "cc_dir=/ndk/sysroot/usr/lib/aarch64-linux-android/34\n" ++
             "msvc_lib_dir=\n" ++
-            "kernel32_lib_dir=\n" ++
-            "cc_dir=/ndk/sysroot/usr/lib/aarch64-linux-android/34\n",
+            "kernel32_lib_dir=\n",
         out,
     );
 }

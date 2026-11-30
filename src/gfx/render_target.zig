@@ -663,7 +663,7 @@ pub fn applyPostPass(pass: PostPass, src: RenderTargetId, dst: RenderTargetId) v
         // texture id (this is fed straight to `handleForId`). Retag at the
         // boundary until that surface is typed too — see labelle-gfx#328.
         const lut_id = pass.uniforms.aux_texture;
-        const lut = texture.handleForId(@enumFromInt(lut_id));
+        const lut = texture.handleForId(@fromBackingInt(@intCast(lut_id)));
         if (lut_id == 0 or lut.idx == INVALID) {
             programs.submitFullscreenBlit(s.color);
             return;
