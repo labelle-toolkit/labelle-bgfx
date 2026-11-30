@@ -2,7 +2,7 @@
     .fingerprint = 0x9cd73c2cb5d6d1eb,
     .name = .labelle_bgfx,
     .version = "0.42.0",
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // Browser persistent storage (IndexedDB bridge), wasm-only (lazy).
         // Pinned to the labelle-web v0.1.0 release tag.
@@ -52,8 +52,8 @@
             .hash = "zbgfx-0.12.3-Sm4IxJtWDQcMwkbsyah3s3aOHfxmPZEUl3TZNwV9pXRU",
         },
         .zglfw = .{
-            .url = "https://github.com/zig-gamedev/zglfw/archive/0dd29d8073487c9fe1e45e6b729b3aac271d5a71.tar.gz",
-            .hash = "zglfw-0.10.0-dev-zgVDNIG4IQBWN_sfMD-xfC9bJS2hbBN2W7jNlDLovcdC",
+            .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
+            .hash = "zglfw-0.10.0-dev-zgVDNKO8IQAbkQrglgCNknVxpoBaT_vIk3j6UQw4m2es",
         },
         // Shared Android gamepad source (#310 Stage 4). In-tree sub-package
         // shared with the sokol backend: the per-device STATE machine
