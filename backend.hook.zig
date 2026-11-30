@@ -228,12 +228,18 @@ pub fn libcTxt(
     // Zig 0.17: `gcc_dir` is now `cc_dir` and may not be empty on a Linux
     // target. It is where crtbegin/crtend are looked up; the NDK keeps those
     // in the per-API lib dir, i.e. `crt_dir`.
+    //
+    // Zig 0.17.1's parser requires EVERY key to be present, including the new
+    // `darwin_sdk_dir`: a file without it fails the compile with
+    // `error(libc_installation): missing field: darwin_sdk_dir`, even for an
+    // Android target. It may be empty off Darwin (it must be non-empty only
+    // on a Darwin target, which this hook never writes a libc.txt for).
     return std.mem.concat(allocator, u8, &.{
         "include_dir=",     include_dir,           "\n",
         "sys_include_dir=", sys_include_dir,       "\n",
         "crt_dir=",         crt_dir,               "\n",
         "cc_dir=",          crt_dir,               "\n",
-        "msvc_lib_dir=\n",  "kernel32_lib_dir=\n", "",
+        "msvc_lib_dir=\n",  "kernel32_lib_dir=\n", "darwin_sdk_dir=\n",
     });
 }
 
@@ -1114,9 +1120,44 @@ test "libcTxt: body points the compiler at the NDK sysroot (matches the enum blo
             "crt_dir=/ndk/sysroot/usr/lib/aarch64-linux-android/34\n" ++
             "cc_dir=/ndk/sysroot/usr/lib/aarch64-linux-android/34\n" ++
             "msvc_lib_dir=\n" ++
-            "kernel32_lib_dir=\n",
+            "kernel32_lib_dir=\n" ++
+            "darwin_sdk_dir=\n",
         out,
     );
+}
+
+test "libcTxt: body parses with this Zig's own libc.txt parser (every key present)" {
+    // The generated file is only ever read by the compiler, at build time of an
+    // Android cross target no host test reaches. Parsing it here with the same
+    // `std.zig.LibCInstallation` catches a key the compiler starts requiring
+    // (0.17 added `darwin_sdk_dir` and made `cc_dir` mandatory on Linux): a
+    // missing key is `error.ParseError` ("missing field: ...").
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const body = try libcTxt(
+        testing.allocator,
+        "/ndk/usr/include",
+        "/ndk/usr/include/aarch64-linux-android",
+        "/ndk/usr/lib/aarch64-linux-android/34",
+    );
+    defer testing.allocator.free(body);
+
+    try tmp.dir.writeFile(io, .{ .sub_path = "android-libc.txt", .data = body });
+    const path = try tmp.dir.realPathFileAlloc(io, "android-libc.txt", testing.allocator);
+    defer testing.allocator.free(path);
+
+    const queries = [_]std.Target.Query{
+        .{ .cpu_arch = .aarch64, .os_tag = .linux, .abi = .android },
+        .{ .cpu_arch = .x86_64, .os_tag = .linux, .abi = .android },
+    };
+    for (queries) |q| {
+        const target = try std.zig.system.resolveTargetQuery(io, q);
+        var lci = try std.zig.LibCInstallation.parse(testing.allocator, io, path, &target);
+        defer lci.deinit(testing.allocator);
+        try testing.expectEqualStrings("/ndk/usr/lib/aarch64-linux-android/34", lci.cc_dir.?);
+        try testing.expectEqualStrings("/ndk/usr/lib/aarch64-linux-android/34", lci.crt_dir.?);
+    }
 }
 
 test "wasm emcc args: WebGL2 + proc-address + memory-growth + 512 KB stack (labelle-bgfx#8)" {
