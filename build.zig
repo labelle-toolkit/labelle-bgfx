@@ -1411,6 +1411,13 @@ pub fn build(b: *std.Build) void {
     });
     desktop_video_run.root_module.addImport("labelle_android", labelle_android_host_dep.module("labelle_android"));
     const desktop_video_run_step = b.addRunArtifact(desktop_video_run);
+    // The outcome depends on an input the build cache cannot see: whether an
+    // `ffmpeg` is on PATH (the test skips itself without one). Zig 0.17 caches
+    // a test run whose binary and arguments are unchanged, so without this a
+    // second `zig build test-video-desktop` (CI runs it right after
+    // `zig build test`) reports `run test cached` with no test count, and
+    // would keep replaying a skip after ffmpeg is installed. Always re-run.
+    desktop_video_run_step.has_side_effects = true;
     test_step.dependOn(&desktop_video_run_step.step);
 
     // GPU-YUV matrix selection (`video/yuv_uniform.zig`, labelle-bgfx#155):
