@@ -1592,7 +1592,7 @@ pub fn isFullscreen() bool {
 /// permanently fullscreen, so this is a no-op there; the web asks the browser
 /// (`web_fullscreen.c` — asynchronous, and it needs recent user activation).
 /// GLFW has no toggle primitive: going fullscreen binds the window to the
-/// primary monitor at its current video mode (saving the windowed
+/// active monitor at its current video mode (saving the windowed
 /// geometry first); going windowed restores the saved geometry.
 ///
 /// The saved windowed geometry uses GLFW's LOGICAL screen coordinates
@@ -1618,12 +1618,112 @@ pub fn setFullscreen(on: bool) void {
         windowed_y = pos[1];
         windowed_w = size[0];
         windowed_h = size[1];
-        const monitor = glfw.getPrimaryMonitor() orelse return;
+        const monitor = activeMonitor() orelse return;
         const mode = glfw.getVideoMode(monitor) catch return;
         win.setMonitor(monitor, 0, 0, mode.width, mode.height, mode.refresh_rate);
     } else {
         win.setMonitor(null, windowed_x, windowed_y, windowed_w, windowed_h, 0);
     }
+}
+
+/// Desktop window content size in GLFW screen coordinates (points on Retina).
+pub fn windowedSize() ?[2]i32 {
+    if (no_glfw) return null;
+    const win = glfw_window orelse return null;
+    if (win.getMonitor() != null) return null;
+    return win.getSize();
+}
+
+pub const Resolution = struct { width: i32, height: i32 };
+
+const DesktopMonitor = if (no_glfw) anyopaque else glfw.Monitor;
+
+/// In fullscreen GLFW owns the monitor association. In windowed mode use
+/// the monitor containing the largest portion of the window.
+fn activeMonitor() ?*DesktopMonitor {
+    if (no_glfw) return null;
+    const win = glfw_window orelse return null;
+    if (win.getMonitor()) |monitor| return monitor;
+    const pos = win.getPos();
+    const size = win.getSize();
+    var best = glfw.getPrimaryMonitor();
+    var best_overlap: i64 = 0;
+    for (glfw.getMonitors()) |monitor| {
+        const origin = monitor.getPos();
+        const mode = glfw.getVideoMode(monitor) catch continue;
+        const w = @max(0, @min(pos[0] + size[0], origin[0] + mode.width) - @max(pos[0], origin[0]));
+        const h = @max(0, @min(pos[1] + size[1], origin[1] + mode.height) - @max(pos[1], origin[1]));
+        const overlap = @as(i64, w) * h;
+        if (overlap > best_overlap) {
+            best_overlap = overlap;
+            best = monitor;
+        }
+    }
+    return best;
+}
+
+fn distinctResolutions(allocator: std.mem.Allocator, modes: anytype) ![]Resolution {
+    var result: std.ArrayList(Resolution) = .empty;
+    defer result.deinit(allocator);
+    for (modes) |mode| {
+        const size: Resolution = .{ .width = mode.width, .height = mode.height };
+        for (result.items) |old| {
+            if (std.meta.eql(old, size)) break;
+        } else try result.append(allocator, size);
+    }
+    return result.toOwnedSlice(allocator);
+}
+
+/// Fullscreen sizes advertised by the active monitor, in GLFW screen
+/// coordinates. Refresh rates and color depths sharing a size appear once.
+/// Caller owns the slice. Empty on web, Android or without a desktop window.
+pub fn monitorResolutions(allocator: std.mem.Allocator) ![]Resolution {
+    if (no_glfw) return &.{};
+    const monitor = activeMonitor() orelse return &.{};
+    return distinctResolutions(allocator, try glfw.getVideoModes(monitor));
+}
+
+/// Select an advertised mode while fullscreen. Keep the windowed geometry
+/// saved by setFullscreen, so exiting restores the original window.
+pub fn setFullscreenResolution(size: Resolution) bool {
+    if (no_glfw) return false;
+    const win = glfw_window orelse return false;
+    const monitor = win.getMonitor() orelse return false;
+    const modes = glfw.getVideoModes(monitor) catch return false;
+    for (modes) |mode| {
+        if (mode.width == size.width and mode.height == size.height) {
+            win.setMonitor(monitor, 0, 0, size.width, size.height, -1); // GLFW_DONT_CARE refresh rate
+            const actual = glfw.getVideoMode(monitor) catch return false;
+            return actual.width == size.width and actual.height == size.height;
+        }
+    }
+    return false;
+}
+
+extern "c" fn glfwGetMonitorWorkarea(monitor: *DesktopMonitor, x: *i32, y: *i32, w: *i32, h: *i32) void;
+
+/// Largest window content rectangle on the active monitor, excluding OS
+/// bars and window decorations. Independent of its fullscreen mode list.
+pub fn windowedWorkArea() ?[4]i32 {
+    if (no_glfw) return null;
+    const win = glfw_window orelse return null;
+    if (win.getMonitor() != null) return null;
+    const monitor = activeMonitor() orelse return null;
+    var area: [4]i32 = undefined;
+    glfwGetMonitorWorkarea(monitor, &area[0], &area[1], &area[2], &area[3]);
+    const frame = win.getFrameSize();
+    return .{ area[0] + frame[0], area[1] + frame[1], area[2] - frame[0] - frame[2], area[3] - frame[1] - frame[3] };
+}
+
+pub fn setWindowedSize(w: i32, h: i32) bool {
+    if (no_glfw) return false;
+    const area = windowedWorkArea() orelse return false;
+    if (w <= 0 or h <= 0 or w > area[2] or h > area[3]) return false;
+    const win = glfw_window orelse return false;
+    const pos = win.getPos();
+    win.setPos(std.math.clamp(pos[0], area[0], area[0] + area[2] - w), std.math.clamp(pos[1], area[1], area[1] + area[3] - h));
+    win.setSize(w, h);
+    return true;
 }
 
 /// Enable/disable vsync at runtime. The generated frame loop drains the
@@ -2337,4 +2437,47 @@ test "desktop cursor visibility changes GLFW mode without locking the pointer" {
     try std.testing.expect(setCursorVisible(true));
     try std.testing.expectEqual(glfw.Cursor.Mode.normal, try win.getInputMode(.cursor));
     try std.testing.expect(!isCursorOverWindow()); // hidden test window
+}
+
+test "monitor resolutions retain ultrawide modes and fold nonadjacent refresh variants" {
+    const Mode = struct { width: i32, height: i32, refresh: i32 };
+    const modes = [_]Mode{
+        .{ .width = 3440, .height = 1440, .refresh = 60 },
+        .{ .width = 1920, .height = 1080, .refresh = 60 },
+        .{ .width = 3440, .height = 1440, .refresh = 100 },
+    };
+    const sizes = try distinctResolutions(std.testing.allocator, &modes);
+    defer std.testing.allocator.free(sizes);
+    try std.testing.expectEqualSlices(Resolution, &.{ .{ .width = 3440, .height = 1440 }, .{ .width = 1920, .height = 1080 } }, sizes);
+}
+
+test "desktop monitor accepts an advertised fullscreen size and restores the selected window size" {
+    if (no_glfw) return error.SkipZigTest;
+    if (std.c.getenv("LABELLE_TEST_RESOLUTION_WINDOW") == null) return error.SkipZigTest;
+    try glfw.init();
+    defer glfw.terminate();
+    glfw.windowHint(.client_api, .no_api);
+    const win = try glfw.createWindow(320, 240, "Resolution test", null, null);
+    glfw_window = win;
+    defer {
+        win.destroy();
+        glfw_window = null;
+    }
+    const monitor = activeMonitor() orelse return error.MissingMonitor;
+    const mode = try glfw.getVideoMode(monitor);
+    const current: Resolution = .{ .width = mode.width, .height = mode.height };
+    const sizes = try monitorResolutions(std.testing.allocator);
+    defer std.testing.allocator.free(sizes);
+    try std.testing.expect(sizes.len > 0);
+    const selected = for (sizes) |size| {
+        if (std.meta.eql(size, current)) break size;
+    } else sizes[sizes.len - 1];
+    try std.testing.expect(setWindowedSize(400, 300));
+    setFullscreen(true);
+    defer setFullscreen(false);
+    try std.testing.expect(isFullscreen());
+    try std.testing.expect(!setFullscreenResolution(.{ .width = 1, .height = 1 }));
+    try std.testing.expect(setFullscreenResolution(selected));
+    setFullscreen(false);
+    try std.testing.expectEqual([2]i32{ 400, 300 }, windowedSize().?);
 }
