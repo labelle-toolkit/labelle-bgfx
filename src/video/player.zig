@@ -16,6 +16,8 @@
 
 const std = @import("std");
 const texture = @import("../gfx/texture.zig");
+const state = @import("../gfx/state.zig");
+const fit = @import("fit.zig");
 const types = @import("../gfx/types.zig");
 const planes = @import("labelle_android").video.planes;
 const yuv_uniform = @import("yuv_uniform.zig");
@@ -322,6 +324,28 @@ pub fn Player(comptime Decoder: type) type {
                 .height = @floatFromInt(self.frameHeight()),
             };
             self.drawRegion(src, dest);
+        }
+
+        pub fn drawFullscreenRegion(self: *const Self, r: fit.FitRects, surface: [2]i32) void {
+            const design = [2]i32{ state.getDesignWidth(), state.getDesignHeight() };
+            const dest = fit.toDesignRect(r.dest, surface, design);
+            state.setApplyFit(false);
+            defer state.setApplyFit(true);
+
+            // Opaque bars keep the outgoing scene from showing through while
+            // a contained fullscreen clip plays on top of it.
+            const shapes = @import("../gfx/draw.zig");
+            const w: f32 = @floatFromInt(design[0]);
+            const h: f32 = @floatFromInt(design[1]);
+            if (dest.x > 0) {
+                shapes.drawRectangleRec(.{ .x = 0, .y = 0, .width = dest.x, .height = h }, types.black);
+                shapes.drawRectangleRec(.{ .x = dest.x + dest.width, .y = 0, .width = dest.x, .height = h }, types.black);
+            }
+            if (dest.y > 0) {
+                shapes.drawRectangleRec(.{ .x = 0, .y = 0, .width = w, .height = dest.y }, types.black);
+                shapes.drawRectangleRec(.{ .x = 0, .y = dest.y + dest.height, .width = w, .height = dest.y }, types.black);
+            }
+            self.drawRegion(.{ .x = r.src.x, .y = r.src.y, .width = r.src.width, .height = r.src.height }, .{ .x = dest.x, .y = dest.y, .width = dest.width, .height = dest.height });
         }
 
         /// Draw a sub-region `src` (in luma/frame pixels) of the current frame

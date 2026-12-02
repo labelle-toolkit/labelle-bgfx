@@ -82,19 +82,16 @@ pub const VideoBackend = struct {
     pub fn drawVideoFullscreen(id: u32, fit_tag: u8) void {
         const s = slotPtr(id) orelse return;
         const size = s.player.decoder.intrinsicSize();
+        const surface = state.physicalSize();
+        if (surface[0] <= 0 or surface[1] <= 0) return;
         const r = web.fullscreenRects(
             fit_tag,
             if (size) |z| z.w else 0,
             if (size) |z| z.h else 0,
-            @floatFromInt(state.getDesignWidth()),
-            @floatFromInt(state.getDesignHeight()),
+            @floatFromInt(surface[0]),
+            @floatFromInt(surface[1]),
         );
-        state.setApplyFit(false);
-        defer state.setApplyFit(true);
-        s.player.drawRegion(
-            .{ .x = r.src.x, .y = r.src.y, .width = r.src.width, .height = r.src.height },
-            .{ .x = r.dest.x, .y = r.dest.y, .width = r.dest.width, .height = r.dest.height },
-        );
+        s.player.drawFullscreenRegion(r, surface);
     }
 
     pub fn isVideoPlaying(id: u32) bool {
