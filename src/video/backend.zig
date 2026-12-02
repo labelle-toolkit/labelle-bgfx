@@ -218,21 +218,18 @@ pub const VideoBackend = struct {
         const s = slotPtr(id) orelse return;
         // Crop/letterbox geometry lives in fit.zig (host-tested). cover
         // center-crops the source; contain letterboxes the dest; stretch fills.
+        const surface = state.physicalSize();
+        if (surface[0] <= 0 or surface[1] <= 0) return;
         const r = fit.fitRects(
             fit_tag,
             @floatFromInt(s.w),
             @floatFromInt(s.h),
-            @floatFromInt(state.getDesignWidth()),
-            @floatFromInt(state.getDesignHeight()),
+            @floatFromInt(surface[0]),
+            @floatFromInt(surface[1]),
         );
         // Backdrop: fill the framebuffer edge-to-edge (no aspect pillarbox);
         // bracket the toggle so other draws are unaffected.
-        state.setApplyFit(false);
-        defer state.setApplyFit(true);
-        s.player.drawRegion(
-            .{ .x = r.src.x, .y = r.src.y, .width = r.src.width, .height = r.src.height },
-            .{ .x = r.dest.x, .y = r.dest.y, .width = r.dest.width, .height = r.dest.height },
-        );
+        s.player.drawFullscreenRegion(r, surface);
     }
 
     pub fn isVideoPlaying(id: u32) bool {
