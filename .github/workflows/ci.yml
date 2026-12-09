@@ -193,47 +193,18 @@ jobs:
       - name: Post-fx integration golden (bloom→crt across a bgfx.reset, #125)
         run: zig build post-fx-integration-golden-reset
 
-  # Integration: generate + cross-build the bgfx-android example (which now lives
-  # here, not in labelle-assembler). Verifies the backend works end-to-end through
-  # the toolkit. The example pins released core/engine/gfx (fetched) + this repo as
-  # its backend (local:../..) + the assembler/cli as siblings (the flip + the
-  # externalUsesEnumPath fix are unreleased, so build them from main). Build-only —
-  # produces the aarch64 NativeActivity libgame.so; no device/emulator/APK.
+  # Cross-build the example against this checkout, verify the provider's JNI
+  # graph, and run a display-less desktop smoke of the same authored scene.
   android-example:
     name: bgfx-android example — .so cross-build + host scene-load smoke
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    # ── Toolchain pins (labelle-bgfx#79) ────────────────────────────────
-    # These two tags are the single source of truth for the toolchain this
-    # job builds from source. They were floating `ref: main`, which broke
-    # every PR: `zig build` in labelle-cli takes its version string from
-    # build.zig.zon, and that field has been frozen at 1.55.1 for many
-    # releases — only labelle-cli's release workflow stamps the real number
-    # via `-Dversion=<tag>`. So a from-source CLI built off main (v1.61.2
-    # CODE) introduced itself as v1.55.1, the examples' labelle.lock says
-    # it was written by a newer CLI, and the CLI's stale-binary guard
-    # (labelle-cli#353) correctly refused to build.
-    #
-    # The guard is right; the version the binary reported was the lie. So:
-    # check the CLI out at a TAG and stamp that tag with `-Dversion` — the
-    # same thing labelle-cli's own release.yml does — and the binary
-    # reports what it actually is. NEVER LABELLE_ALLOW_OLDER_CLI=1: that
-    # silences a guard that exists to stop a stale CLI silently mis-building
-    # a newer project (skipped unknown fields -> mangled atlases).
-    #
-    # Invariant, enforced by the preflight step below: the CLI this job
-    # builds is never older than the labelle.lock of any example in this
-    # repo. Bump LABELLE_CLI_TAG and the examples' locks together (run
-    # `labelle generate` with the new CLI, commit the lock).
-    #
-    # LABELLE_ASSEMBLER_TAG is the assembler release the pinned CLI pairs
-    # with (src/cli/assembler.zig DEFAULT_ASSEMBLER_VERSION at that tag) —
-    # pinned for the same reason, so this job is reproducible rather than
-    # dependent on whatever landed on someone else's main this morning.
     env:
-      LABELLE_CLI_TAG: v1.71.0
-      LABELLE_ASSEMBLER_TAG: v0.109.0
+      # Pair the Zig 0.17.1 CLI tag with its released assembler. The former
+      # v0.109.0 assembler used the removed std.Build.args API.
+      LABELLE_CLI_TAG: v5.0.0
+      LABELLE_ASSEMBLER_TAG: v0.128.0
     steps:
       - name: Checkout labelle-bgfx
         uses: actions/checkout@v4
@@ -326,33 +297,12 @@ jobs:
             exit 1
           fi
 
-      - name: Checkout labelle-assembler (${{ env.LABELLE_ASSEMBLER_TAG }})
-        uses: actions/checkout@v4
-        with:
-          repository: labelle-toolkit/labelle-assembler
-          ref: ${{ env.LABELLE_ASSEMBLER_TAG }}
-          path: labelle-assembler
-          persist-credentials: false
-
       - name: Checkout labelle-cli (${{ env.LABELLE_CLI_TAG }})
         uses: actions/checkout@v4
         with:
           repository: labelle-toolkit/labelle-cli
           ref: ${{ env.LABELLE_CLI_TAG }}
           path: labelle-cli
-          persist-credentials: false
-
-      # labelle-gui is NOT version-pinned on purpose: it is checked out only
-      # so the labelle-cli build can resolve `flow_codegen` as a relative
-      # path-dep (an in-tree sub-package, not its own release train), which
-      # is how labelle-cli's own CI does it. It carries no version contract
-      # with the lock, so it cannot cause the skew this job hit.
-      - name: Checkout labelle-gui for the labelle-cli build
-        uses: actions/checkout@v4
-        with:
-          repository: labelle-toolkit/labelle-gui
-          ref: main
-          path: labelle-cli/zig-pkg/labelle-gui
           persist-credentials: false
 
       - uses: mlugg/setup-zig@v2
@@ -392,13 +342,18 @@ jobs:
           restore-keys: |
             bgfx-android-
 
-      - name: Build labelle-assembler
-        run: cd labelle-assembler && zig build
+      - name: Provision the pinned Linux assembler
+        run: |
+          set -euo pipefail
+          base="https://github.com/labelle-toolkit/labelle-assembler/releases/download/$LABELLE_ASSEMBLER_TAG"
+          mkdir -p "$RUNNER_TEMP/labelle-assembler"
+          cd "$RUNNER_TEMP/labelle-assembler"
+          curl -fsSLO "$base/labelle-assembler-linux-x86_64"
+          curl -fsSLO "$base/SHA256SUMS"
+          grep ' labelle-assembler-linux-x86_64$' SHA256SUMS | sha256sum -c -
+          chmod +x labelle-assembler-linux-x86_64
+          printf 'LABELLE_ASSEMBLER=%s/labelle-assembler-linux-x86_64\n' "$PWD" >> "$GITHUB_ENV"
 
-      # `-Dversion` is labelle-cli's documented tag-stamp option (its
-      # release.yml passes the same thing). Without it the binary inherits
-      # build.zig.zon's frozen 1.55.1 and lies about what it is; with it,
-      # the stale-CLI guard compares the truth against the lock.
       - name: Build labelle-cli (version-stamped from the pinned tag)
         run: |
           set -euo pipefail
@@ -408,11 +363,11 @@ jobs:
 
       - name: Generate + cross-build libgame.so (aarch64-linux-android)
         env:
-          LABELLE_ASSEMBLER: ${{ github.workspace }}/labelle-assembler/zig-out/bin/labelle-assembler
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           cd labelle-bgfx/examples/bgfx-android
-          $GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle generate --platform=android
+          "$GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle" providers fetch
+          "$GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle" generate --platform=android
           cd .labelle/bgfx_android
           zig build
 
@@ -424,8 +379,10 @@ jobs:
           echo "found: $so"
           file "$so"
           file "$so" | grep -q 'ELF 64-bit.*ARM aarch64' || { echo "FAIL: not an aarch64 ELF"; exit 1; }
-          nm -D "$so" | grep -q 'android_main' || { echo "FAIL: android_main not exported"; exit 1; }
-          nm -D "$so" | grep -q 'ANativeActivity_onCreate' || { echo "FAIL: ANativeActivity_onCreate not exported"; exit 1; }
+          defined=$(nm -D --defined-only "$so")
+          for sym in android_main ANativeActivity_onCreate; do
+            grep -q " $sym$" <<< "$defined" || { echo "FAIL: $sym not exported"; exit 1; }
+          done
           # labelle-engine#800: the gamepad JNI glue's callbacks must be
           # DEFINED; a shared-lib link accepts them undefined and the app
           # then dies at dlopen on a device.
@@ -439,54 +396,17 @@ jobs:
       # on `duplicate symbol: labelle_android_*` unless bgfx's build hook
       # (`backend.hook.zig` `unifyLabelleAndroid`) points bgfx's imports at
       # the plugin's module. test/android-provider is that project.
-      #
-      # Generated with a RELEASED assembler binary, not the pinned CLI: CLIs
-      # before v2.0.0 reserve the `android` namespace and reject the provider,
-      # and the job's pinned assembler (v0.109.0) cannot read its manifest-v2
-      # plugin.labelle. The binary is checked against the release's SHA256SUMS.
       - name: D11 — provider plugin + bgfx link ONE labelle_android (cli#405)
         env:
-          D11_ASSEMBLER_TAG: v0.116.0
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           set -euo pipefail
-          base="https://github.com/labelle-toolkit/labelle-assembler/releases/download/$D11_ASSEMBLER_TAG"
-          mkdir -p "$RUNNER_TEMP/d11-assembler"
-          cd "$RUNNER_TEMP/d11-assembler"
-          curl -fsSLO "$base/labelle-assembler-linux-x86_64"
-          curl -fsSLO "$base/SHA256SUMS"
-          grep ' labelle-assembler-linux-x86_64$' SHA256SUMS | sha256sum -c -
-          chmod +x labelle-assembler-linux-x86_64
-          asm="$PWD/labelle-assembler-linux-x86_64"
-
-          # The bare assembler does not fetch packages: `generate` links them
-          # from ~/.labelle/packages and fails on a clean runner. Stage every
-          # package the fixture pins, in the layout the CLI/assembler cache
-          # writes (the tag's source archive, top-level dir stripped):
-          #   <kind>/<version> for core/gfx/engine,
-          #   plugins/<repo>/<version> for a plugin. Keep in step with
-          #   test/android-provider/project.labelle.
-          pkgs="$HOME/.labelle/packages"
-          stage() {  # <cache slot> <owner/repo> <tag>
-            dst="$pkgs/$1"
-            rm -rf "$dst"
-            mkdir -p "$dst"
-            curl -fsSL "https://github.com/$2/archive/$3.tar.gz" -o "$RUNNER_TEMP/d11-stage.tar.gz"
-            tar -xzf "$RUNNER_TEMP/d11-stage.tar.gz" -C "$dst" --strip-components=1
-            if [ ! -f "$dst/build.zig.zon" ]; then echo "FAIL: $dst has no build.zig.zon"; exit 1; fi
-            echo "staged $1 <- $2@$3"
-          }
-          stage core/2.1.0 labelle-toolkit/labelle-core v2.1.0
-          stage gfx/2.2.0 labelle-toolkit/labelle-gfx v2.2.0
-          stage engine/3.4.1 labelle-toolkit/labelle-engine v3.4.1
-          stage plugins/github.com/labelle-toolkit/labelle-android/0.7.0 labelle-toolkit/labelle-android v0.7.0
-
           cd "$GITHUB_WORKSPACE/labelle-bgfx/test/android-provider"
-          # Capture, then check: a missing package is only a WARNING to
-          # `generate` ("could not link dep"), and must fail this step.
-          "$asm" generate --project-root . --platform android 2>&1 | tee "$RUNNER_TEMP/d11-generate.log"
+          labelle="$GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle"
+          "$labelle" providers fetch
+          "$labelle" generate --platform=android 2>&1 | tee "$RUNNER_TEMP/d11-generate.log"
           if grep -q 'could not link dep' "$RUNNER_TEMP/d11-generate.log"; then
-            echo "FAIL: generate could not link a package; stage it above"; exit 1
+            echo "FAIL: generate could not link a package"; exit 1
           fi
           # The link IS the check: duplicate JNI C fails it.
           (cd .labelle/bgfx_android && zig build)
@@ -547,7 +467,6 @@ jobs:
       # a smoke that produced no engine output proved nothing, whatever it exited.
       - name: Host smoke — the example's scene actually loads (init abort fails CI)
         env:
-          LABELLE_ASSEMBLER: ${{ github.workspace }}/labelle-assembler/zig-out/bin/labelle-assembler
           # Prove it is truly display-less, like the headless-linux job.
           DISPLAY: ""
           WAYLAND_DISPLAY: ""
@@ -562,7 +481,7 @@ jobs:
           cd labelle-bgfx/examples/bgfx-android
           # Desktop target (no --platform): same project.labelle, same scenes/,
           # same engine — only the window/backend platform differs.
-          out=$($GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle run --headless --ticks=30 2>&1); rc=$?
+          out=$("$GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle" run --headless --ticks=30 2>&1); rc=$?
           echo "$out"
           fail=0
           if [ "$rc" -ne 0 ]; then echo "FAIL: labelle run exited non-zero ($rc)"; fail=1; fi
@@ -595,7 +514,7 @@ jobs:
           # is the structural one in src/gfx/programs.zig — see `submitProgram`
           # and its test.
           cd ../bgfx
-          out=$($GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle run --headless --ticks=30 --optimize=ReleaseFast 2>&1); rc=$?
+          out=$("$GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle" run --headless --ticks=30 --optimize=ReleaseFast 2>&1); rc=$?
           echo "$out"
           if [ "$rc" -ne 0 ]; then echo "FAIL: ReleaseFast post-fx run exited non-zero ($rc)"; fail=1; fi
           if ! printf '%s\n' "$out" | grep -q 'post-fx programs initialized'; then

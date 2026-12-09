@@ -1,5 +1,5 @@
 // labelle-cli#405 D11 fixture: this bgfx checkout next to the `android`
-// provider plugin (labelle-android v0.7.0, the release bgfx pins).
+// provider plugin (labelle-android v0.8.0, the release bgfx pins).
 //
 // The assembler wires a plugin as a `.path` dependency and bgfx pins
 // labelle-android by url+hash, so the Android build graph holds two
@@ -9,10 +9,8 @@
 // `libgame.so`, and asserts each `labelle_android_*` JNI helper is defined
 // exactly once.
 //
-// CI generates it with a released `labelle-assembler` binary (the first
-// release that reads manifest-v2 plugins and `.provider_config`), not with
-// `labelle generate`: CLIs before v2.0.0 reserve the `android` namespace and
-// reject the provider.
+// CI fetches the pinned provider and generates this fixture with the same
+// CLI and assembler as the Android example.
 .{
     .name = "android_provider_d11",
     .title = "bgfx + android provider (D11)",
@@ -23,7 +21,7 @@
     .backend_package = .{
         .name = "bgfx",
         .repo = "local:../..",
-        .version = "0.30.0",
+        .version = "0.44.0",
     },
     .gamepad = .none,
     .y_axis = .up,
@@ -34,12 +32,14 @@
         .{ .name = "hud", .order = 0, .space = .screen },
     },
     .plugins = .{
-        .{ .name = "android", .repo = "github.com/labelle-toolkit/labelle-android", .version = "0.7.0" },
+        .{ .name = "android", .repo = "github.com/labelle-toolkit/labelle-android", .version = "0.8.0" },
     },
     .provider_config = .{
         .{ .package = "android", .file = "providers/android.json" },
     },
-    .core_version = "2.1.0",
-    .engine_version = "3.4.1",
-    .gfx_version = "2.2.0",
+    .core_version = "3.0.0",
+    .engine_version = "5.1.1",
+    .gfx_version = "3.0.0",
+    .labelle_version = "5.0.0",
+    .assembler_version = "0.128.0",
 }
