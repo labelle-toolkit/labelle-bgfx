@@ -109,9 +109,9 @@ jobs:
       # references a decl and never pulls the file's `test` blocks into any test
       # binary — making the test return an error left `zig build test` at exit 0.
       # It now has its own host artifact, and this step pins BOTH halves: the
-      # run passes, and it reports 1/1 rather than a skip (the test skips itself
+      # run passes, and both cases ran (the PATH decode test skips itself
       # when ffmpeg is missing).
-      - name: Desktop video decode test really ran (not skipped)
+      - name: Desktop video tests really ran (not skipped)
         run: |
           # GitHub's default `run` shell is `bash -e`, and `set -uo pipefail`
           # does NOT clear that (see the surfaceless-probe step below). Without
@@ -126,9 +126,9 @@ jobs:
             echo "FAIL: test-video-desktop exited non-zero ($rc)"; exit 1
           fi
           # Separate check, separate exit status — never `cmd | grep` here.
-          if ! printf '%s\n' "$out" | grep -q '1/1 tests passed'; then
-            echo "FAIL: the desktop video decode test did not RUN (skipped, or not discovered)."
-            echo "      Expect '1/1 tests passed'. A skip means ffmpeg is missing on the"
+          if ! printf '%s\n' "$out" | grep -q '2/2 tests passed'; then
+            echo "FAIL: both desktop video tests must run (none may skip)."
+            echo "      Expect '2/2 tests passed'. A skip means ffmpeg is missing on the"
             echo "      runner; no test at all means the artifact wiring in build.zig broke."
             exit 1
           fi
