@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "app_name": "LaBelle bgfx",
+  "package_name": "com.labelle.bgfx_demo",
+  "min_sdk_version": 28,
+  "target_sdk_version": 34
+}
