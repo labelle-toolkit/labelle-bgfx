@@ -381,6 +381,25 @@ pub const wasm_max_webgl_arg = "-sMAX_WEBGL_VERSION=2";
 /// at link).
 pub const wasm_gl_get_proc_address_arg = "-sGL_ENABLE_GET_PROC_ADDRESS=1";
 
+/// Tells the web page that this renderer follows canvas resizes (#130).
+/// `framebufferSize()` in src/window.zig reads the live drawing-buffer size
+/// every frame, so a page may size the buffer to the viewport ×
+/// `devicePixelRatio`. labelle-web's default shell fits the canvas only when
+/// it sees this flag; raylib (fixed viewport) never sets it, so its pages keep
+/// the CSS-only scaling. The string key survives closure's property renaming.
+pub const wasm_canvas_resizable_pre_js = "Module['labelleCanvasResizable'] = true;\n";
+pub const wasm_canvas_resizable_pre_js_name = "labelle-canvas-resizable.pre.js";
+
+/// Add the `--pre-js` that sets `Module.labelleCanvasResizable` (#130) to an
+/// emcc link. Emscripten runs a pre-js inside game.js, before the wasm is
+/// instantiated, on the same `Module` object the page installed.
+pub fn addCanvasResizablePreJs(b: *std.Build, emcc: *std.Build.Step.Run) void {
+    const files = b.addWriteFiles();
+    const pre_js = files.add(wasm_canvas_resizable_pre_js_name, wasm_canvas_resizable_pre_js);
+    emcc.addArg("--pre-js");
+    emcc.addFileArg2(pre_js, .{});
+}
+
 /// Editor-preview exports (labelle-studio Play mode). `-sEXPORTED_FUNCTIONS`
 /// REPLACES emcc's default export list, so `_main` MUST be first — dropping it
 /// leaves the module without an entry point. `HEAPU8` in the runtime methods is
@@ -858,6 +877,8 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     // target features on a threaded generation); a single-threaded link
     // never sees these args.
     emcc.addArgs(pthreadArgs(options.wasm_threads));
+    // Let labelle-web's default shell fit the canvas to the screen (#130).
+    addCanvasResizablePreJs(b, emcc);
 
     // EVERY static lib reachable from the game's link graph (element 0 IS lib_main
     // itself): the game, bgfx/bx/bimg, AND any GUI bridge (bgfx_imgui_bridge +
@@ -1170,6 +1191,13 @@ test "wasm emcc args: WebGL2 + proc-address + memory-growth + 512 KB stack (labe
     try testing.expectEqualStrings("-sMIN_WEBGL_VERSION=2", wasm_min_webgl_arg);
     try testing.expectEqualStrings("-sMAX_WEBGL_VERSION=2", wasm_max_webgl_arg);
     try testing.expectEqualStrings("-sGL_ENABLE_GET_PROC_ADDRESS=1", wasm_gl_get_proc_address_arg);
+}
+
+test "wasm canvas-resizable pre-js: sets the flag labelle-web's shell reads (#130)" {
+    // labelle-web's loader reads exactly `Module.labelleCanvasResizable === true`.
+    try testing.expectEqualStrings("Module['labelleCanvasResizable'] = true;\n", wasm_canvas_resizable_pre_js);
+    try testing.expect(std.mem.endsWith(u8, wasm_canvas_resizable_pre_js_name, ".js"));
+    _ = &addCanvasResizablePreJs;
 }
 
 test "editor-preview exports: _main first (the flag REPLACES the default export list)" {

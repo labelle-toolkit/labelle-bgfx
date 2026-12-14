@@ -2019,6 +2019,8 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
         "-sALLOW_MEMORY_GROWTH=1",
         "-sSTACK_SIZE=524288",
     });
+    // Same flag as the hook's link (#130): this renderer follows canvas resizes.
+    build_hook.addCanvasResizablePreJs(b, emcc);
     emcc.addArtifactArg2(example_lib, .{});
     // zbgfx builds THREE static libs — bgfx, bx, bimg — where bx/bimg are linked
     // into bgfx as `other_step` link objects. `addArtifactArg(bgfx)` alone only
