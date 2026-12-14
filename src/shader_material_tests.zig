@@ -197,7 +197,10 @@ fn allocationFailure(allocator: std.mem.Allocator) !void {
     var store = Store(*Fake){ .allocator = allocator, .driver = &gpu };
     defer store.shutdown();
     _ = try store.create(desc, "a");
-    _ = try store.create(desc, "a");
+    // A non-empty label, so the label copy's allocation fails too (#221).
+    var labelled = desc;
+    labelled.label = "drone_blast_core_glow_with_sparks_primary";
+    _ = try store.create(labelled, "a");
 }
 test "allocation failure has no CPU leaks" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, allocationFailure, .{});
