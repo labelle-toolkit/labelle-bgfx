@@ -56,15 +56,16 @@
         // v14) plus a thin patch series on branch `sync/upstream-4ad90f0`
         // (labelle-toolkit/zbgfx#16): screen_shot `_format` (now f3ebb47),
         // x86 SSE4.2, `-Dvideo` gate, wasm32-emscripten, Vulkan `_init.reset`
-        // at init, and #188 Vulkan pre-rotation + upright readback. Upstream
+        // at init, #188 Vulkan pre-rotation + upright readback, and bx's
+        // posix_spawn addchdir call gated to Android API 34+. Upstream
         // already carries the ASTC table, the bx/bimg fixes and Zig 0.17.
         // TEMPORARY: this pins the unmerged branch head. It must move to a
         // merged/tagged fork commit before this lands.
         // labelle-imgui's `bridges/bgfx` must pin the SAME url + hash (its
         // `tools/check_pins.py` enforces it).
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/0a0becd257908a53e40facefbdf8ca4275de5851.tar.gz",
-            .hash = "zbgfx-0.31.0-Sm4IxObbNAft1XpuB5xwaLFRh9gKr2ofaoBfr8CP4igf",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/026a213d718bb8dbe73b7e64327f84f4ffa4367c.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxJ7cNAcFRbwzfZnbgiw1uNeRSKq8qy6xvWkqtc_m",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
