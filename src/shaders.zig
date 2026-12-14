@@ -24,8 +24,8 @@
 //! longer offers a 120 profile. 330 is only the COMPILE profile: at load the
 //! GL renderer replaces `#version` with 430 (bgfx clamps its GL renderer to
 //! >= 4.3), so the desktop-GL RUNTIME floor is OpenGL 4.3 (labelle-bgfx#119). These blobs are bgfx binary version 14 (`\x0e`,
-//! bgfx API 175, labelle-bgfx#124); `gfx/shader_binary.zig` and an older
-//! runtime reject them, so the vendor pin and this file must move together.
+//! bgfx API 175, labelle-bgfx#124); an older runtime (API < 175) rejects
+//! them, so the vendor pin and this file must move together.
 //! These shaders are used for 2D sprite rendering with texture and vertex color support.
 //!
 //! Vertex shader: transforms position by viewProj, passes through texcoord and color
