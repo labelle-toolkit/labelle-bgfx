@@ -23,6 +23,12 @@
 //! full frame. To actually fit more, raise the transient VB size at init or
 //! submit less per frame — which is what the drop warning says.
 //!
+//! Since bgfx API 175 (labelle-bgfx#124) the transient buffer grows on demand
+//! and one allocation is capped at 1 GiB, so on a real device the drop path is
+//! reached only past that cap or when buffer handles run out. The loop and the
+//! drop accounting stay, as the guard for those cases; `drainTriangles` is that
+//! loop, and its tests fake the short allocation a device no longer produces.
+//!
 //! Chunking is a prefix split, and that is deliberate: **triangle order is
 //! preserved**. Alpha-blended geometry is order-dependent — painter's-algorithm
 //! output changes if triangles are reordered or interleaved — so chunks are cut
@@ -57,6 +63,28 @@ pub fn nextTriangleChunk(remaining: u32, avail: u32) ?u32 {
     const whole = usable - (usable % VERTS_PER_TRI);
     if (whole == 0) return null;
     return whole;
+}
+
+/// The chunk loop both triangle submit paths in `programs.zig` run. bgfx sits
+/// behind `sink`, so the drop path can be tested here with a faked short
+/// allocation. Since bgfx API 175 grows the transient buffer on demand (up to
+/// 1 GiB per allocation), a real device practically never reaches it, which is
+/// why the exhaustion probe can no longer cover it (labelle-bgfx#124).
+///
+/// `sink.avail(remaining: u32) u32` reports what bgfx can allocate now;
+/// `sink.submit(offset: u32, count: u32) void` allocates and submits
+/// `vertices[offset..][0..count]`. Returns the vertices dropped: 0 when the
+/// whole batch was submitted, otherwise the unsubmitted suffix, which the
+/// caller records in its `DropLog`.
+pub fn drainTriangles(total: u32, sink: anytype) u32 {
+    var offset: u32 = 0;
+    while (offset < total) {
+        const remaining = total - offset;
+        const chunk = nextTriangleChunk(remaining, sink.avail(remaining)) orelse return remaining;
+        sink.submit(offset, chunk);
+        offset += chunk;
+    }
+    return 0;
 }
 
 /// Whole-batch guard for submissions that cannot be split — a full-screen quad,
@@ -236,4 +264,55 @@ test "DropLog: totals saturate rather than wrap" {
     _ = log.note(std.math.maxInt(u32));
     try testing.expectEqual(std.math.maxInt(u64), log.dropped_vertices);
     try testing.expectEqual(std.math.maxInt(u64), log.drop_events);
+}
+
+/// Fake bgfx for `drainTriangles`: a fixed per-frame arena that `submit`
+/// consumes and never gives back (the pre-API-175 transient buffer), with an
+/// optional cap per allocation (API 175's 1 GiB / stride).
+const FakeArena = struct {
+    left: u32,
+    per_alloc_cap: u32 = std.math.maxInt(u32),
+    submitted: u32 = 0,
+    submits: u32 = 0,
+    fn avail(self: *FakeArena, remaining: u32) u32 {
+        return @min(remaining, self.left, self.per_alloc_cap);
+    }
+    fn submit(self: *FakeArena, offset: u32, count: u32) void {
+        std.debug.assert(offset == self.submitted); // prefix order
+        std.debug.assert(count <= self.left); // never over-allocates
+        self.left -= count;
+        self.submitted += count;
+        self.submits += 1;
+    }
+};
+
+test "drainTriangles: a failed allocation drops the suffix and is recorded once" {
+    // The faked short allocation: 100 vertices of room for a 300-vertex batch.
+    var arena: FakeArena = .{ .left = 100 };
+    var log: DropLog = .{};
+    const dropped = drainTriangles(300, &arena);
+    try testing.expectEqual(@as(u32, 99), arena.submitted); // 33 whole triangles
+    try testing.expectEqual(@as(u32, 201), dropped);
+    try testing.expect(log.note(dropped)); // first drop warns
+    // A second starved batch in the same frame drops everything, counted, silent.
+    const again = drainTriangles(30, &arena);
+    try testing.expectEqual(@as(u32, 30), again);
+    try testing.expect(!log.note(again));
+    try testing.expectEqual(@as(u64, 2), log.drop_events);
+    try testing.expectEqual(@as(u64, 231), log.dropped_vertices);
+}
+
+test "drainTriangles: an arena that grows on demand draws everything in capped chunks" {
+    // API 175 shape: room is unlimited but each allocation is capped. A batch
+    // twice the cap goes out in two whole-triangle chunks with zero drops.
+    var arena: FakeArena = .{ .left = std.math.maxInt(u32), .per_alloc_cap = 99 };
+    try testing.expectEqual(@as(u32, 0), drainTriangles(198, &arena));
+    try testing.expectEqual(@as(u32, 198), arena.submitted);
+    try testing.expectEqual(@as(u32, 2), arena.submits);
+}
+
+test "drainTriangles: an empty batch submits nothing and drops nothing" {
+    var arena: FakeArena = .{ .left = 0 };
+    try testing.expectEqual(@as(u32, 0), drainTriangles(0, &arena));
+    try testing.expectEqual(@as(u32, 0), arena.submits);
 }

@@ -9,7 +9,8 @@ shader path.
 Because they are exact copies, regenerate them by re-extracting the arrays from
 `src/shaders.zig` after that file is regenerated — not by running shaderc twice.
 That keeps the "exact copies" invariant true by construction. They are bgfx
-binary v12 containers; a v11 fixture fails `shader_binary.read` at the magic.
+binary v14 containers (API 175, #124); `shader_binary.read` accepts v12 and
+v14 and rejects anything else at the magic.
 
 Regenerate using the corresponding `src/shaders/fs_flash.sc` and `fs_palette.sc`
 sources, `src/shaders/varying.def.sc`, and the pinned zbgfx shaderc. Profiles are
