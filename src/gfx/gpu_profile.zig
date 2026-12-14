@@ -24,12 +24,13 @@ pub fn frameEnd() void {
     if (s.viewStats != null) {
         for (s.viewStats[0..@min(s.numViews, buf.len)]) |v| {
             const ms = stats.gpuSpanMs(v.gpuTimeBegin, v.gpuTimeEnd, s.gpuTimerFreq) orelse continue;
-            buf[n] = .{ .view = v.view, .gpu_ms = ms };
+            buf[n] = .{ .view = v.view, .gpu_ms = ms, .gpu_frame = v.gpuFrameNum };
             n += 1;
         }
     }
     stats.record(.{
         .gpu_ms = stats.gpuSpanMs(s.gpuTimeBegin, s.gpuTimeEnd, s.gpuTimerFreq),
+        .gpu_frame = s.gpuFrameNum,
         .cpu_ms = stats.ticksToMs(s.cpuTimeFrame, s.cpuTimerFreq),
         .wait_render_ms = stats.ticksToMs(s.waitRender, s.cpuTimerFreq),
         .wait_submit_ms = stats.ticksToMs(s.waitSubmit, s.cpuTimerFreq),

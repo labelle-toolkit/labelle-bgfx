@@ -14,7 +14,10 @@ var context_active = false;
 
 pub fn contextStarted() void {
     context_active = true;
-    // Diagnostics knobs, read once per context (labelle-bgfx#217).
+    // Diagnostics knobs, read once per context (labelle-bgfx#217). This is the
+    // first context hook `window.zig` calls, before `gpuProfileContextStarted`,
+    // so both consumers read the refreshed knob file.
+    @import("device_knobs.zig").contextStarted();
     @import("material_diagnostics.zig").configure();
 }
 /// End of a presented frame, for the material diagnostics (#217).
