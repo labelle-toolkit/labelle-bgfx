@@ -64,7 +64,7 @@
         // labelle-imgui's `bridges/bgfx` must pin the SAME url + hash (its
         // `tools/check_pins.py` enforces it).
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/026a213d718bb8dbe73b7e64327f84f4ffa4367c.tar.gz",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/45b39ee1892103bc52a0fc80f27dbcbba8b54ccc.tar.gz",
             .hash = "zbgfx-0.31.0-Sm4IxJ7cNAcFRbwzfZnbgiw1uNeRSKq8qy6xvWkqtc_m",
         },
         .zglfw = .{
