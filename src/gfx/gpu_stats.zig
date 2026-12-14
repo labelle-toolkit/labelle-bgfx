@@ -200,7 +200,9 @@ fn accumulate(s: FrameSample) void {
 fn report() void {
     log.err("[gpu] over {d} frames:", .{frames});
     if (gpu.n == 0) {
-        log.err("[gpu] frame: no GPU timer on this renderer", .{});
+        // Also the case for a short window before bgfx's first timer query
+        // completes, not only for a renderer without a GPU timer.
+        log.err("[gpu] frame (GPU): no timer result in this window", .{});
     } else {
         line("frame (GPU)", gpu);
     }
