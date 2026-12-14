@@ -2001,6 +2001,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     const emcc = std.Build.Step.Run.create(b, "emcc");
     emcc.addFileArg2(emcc_exe, .{});
     build_hook.pinEmConfig(emcc, em_config);
+    build_hook.quietEmccStderr(emcc);
     if (emsdk_setup) |setup| emcc.step.dependOn(&setup.step);
     const opt_flag = build_hook.emccOptArg(optimize, link_opt);
     if (optimize == .debug) {
@@ -2037,6 +2038,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
         .source_dir = html.dirname(),
         .install_dir = .prefix,
         .install_subdir = "web",
+        .exclude_extensions = &.{build_hook.emcc_stderr_basename},
     });
     const install_demo_music = b.addInstallFile(b.path("example/assets/music/demo.mp3"), "web/assets/music/demo.mp3");
     install_web.step.dependOn(&install_demo_music.step);
