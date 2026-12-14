@@ -97,6 +97,15 @@ var other_views: Acc = .{};
 /// cleared when a context starts, since a new context restarts the numbering.
 var last_gpu_frame: ?u32 = null;
 var last_view_frame: [max_views]?u32 = @splat(null);
+/// The same for views past `max_views`, which share one accumulator but each
+/// keep their own GPU frame number. A small table, since this backend never
+/// reaches those ids; past `max_other_views` distinct ids the oldest slot is
+/// reused.
+const max_other_views = 16;
+var other_view_ids: [max_other_views]u16 = undefined;
+var other_view_frame: [max_other_views]?u32 = @splat(null);
+var other_view_len: usize = 0;
+var other_view_next: usize = 0;
 
 /// The dump period for these knob values: the explicit knob wins (`0` or
 /// junk = off), else `--profile` turns on the default period.
@@ -111,13 +120,22 @@ pub fn configure() void {
     knobs.load();
     period = periodFor(knobs.get(stats_knob), knobs.get(profile_knob));
     reset();
-    last_gpu_frame = null;
-    last_view_frame = @splat(null);
+    forgetGpuFrames();
     if (period != 0) log.err("GPU stats every {d} frames", .{period});
 }
 
 pub fn enabled() bool {
     return period != 0;
+}
+
+/// Forget which GPU results were counted, as a new context restarts bgfx's
+/// frame numbering.
+fn forgetGpuFrames() void {
+    last_gpu_frame = null;
+    last_view_frame = @splat(null);
+    other_view_frame = @splat(null);
+    other_view_len = 0;
+    other_view_next = 0;
 }
 
 fn reset() void {
@@ -146,6 +164,24 @@ fn fresh(last: *?u32, frame: u32) bool {
     return true;
 }
 
+/// `fresh` for a view past `max_views`, keyed by its id.
+fn freshOther(view: u16, frame: u32) bool {
+    for (other_view_ids[0..other_view_len], 0..) |id, i| {
+        if (id == view) return fresh(&other_view_frame[i], frame);
+    }
+    const slot = if (other_view_len < max_other_views) blk: {
+        other_view_len += 1;
+        break :blk other_view_len - 1;
+    } else blk: {
+        const i = other_view_next;
+        other_view_next = (other_view_next + 1) % max_other_views;
+        break :blk i;
+    };
+    other_view_ids[slot] = view;
+    other_view_frame[slot] = frame;
+    return true;
+}
+
 fn accumulate(s: FrameSample) void {
     if (s.gpu_ms) |ms| {
         if (fresh(&last_gpu_frame, s.gpu_frame)) gpu.add(ms);
@@ -156,7 +192,7 @@ fn accumulate(s: FrameSample) void {
     for (s.views) |v| {
         if (v.view < max_views) {
             if (fresh(&last_view_frame[v.view], v.gpu_frame)) views[v.view].add(v.gpu_ms);
-        } else other_views.add(v.gpu_ms);
+        } else if (freshOther(v.view, v.gpu_frame)) other_views.add(v.gpu_ms);
     }
     frames += 1;
 }
@@ -221,8 +257,7 @@ test "timer ticks convert to milliseconds; a missing GPU timer is null" {
 // `accumulate` and `reset` directly rather than reaching a period.
 test "frames accumulate per view; reset clears the window" {
     reset();
-    last_gpu_frame = null;
-    last_view_frame = @splat(null);
+    forgetGpuFrames();
     const v1 = [_]ViewSample{ .{ .view = 1, .gpu_ms = 4, .gpu_frame = 1 }, .{ .view = 2, .gpu_ms = 1, .gpu_frame = 1 } };
     accumulate(.{ .gpu_ms = 6, .gpu_frame = 1, .cpu_ms = 3, .wait_render_ms = 0.5, .wait_submit_ms = 0, .views = &v1 });
     const v2 = [_]ViewSample{ .{ .view = 1, .gpu_ms = 10, .gpu_frame = 2 }, .{ .view = 9999, .gpu_ms = 2, .gpu_frame = 2 } };
@@ -244,8 +279,7 @@ test "frames accumulate per view; reset clears the window" {
 
 test "a GPU result reported again while its query is pending is counted once" {
     reset();
-    last_gpu_frame = null;
-    last_view_frame = @splat(null);
+    forgetGpuFrames();
     const a = [_]ViewSample{.{ .view = 3, .gpu_ms = 2, .gpu_frame = 7 }};
     const b = [_]ViewSample{.{ .view = 3, .gpu_ms = 10, .gpu_frame = 8 }};
     // 2 ms, the same 2 ms result again, then a new 10 ms result: the two
@@ -259,6 +293,22 @@ test "a GPU result reported again while its query is pending is counted once" {
     try testing.expectEqual(@as(f64, 6), views[3].avg());
     // CPU timings and the report window still advance on every frame.
     try testing.expectEqual(@as(u32, 3), cpu.n);
+    try testing.expectEqual(@as(u32, 3), frames);
+    reset();
+}
+
+test "views past max_views each count a repeated GPU result once" {
+    reset();
+    forgetGpuFrames();
+    // Two views past the table share `other_views`, but each keeps its own
+    // frame number: both count on frame 7, neither on its repeat.
+    const a = [_]ViewSample{ .{ .view = 300, .gpu_ms = 2, .gpu_frame = 7 }, .{ .view = 9999, .gpu_ms = 2, .gpu_frame = 7 } };
+    const b = [_]ViewSample{ .{ .view = 300, .gpu_ms = 10, .gpu_frame = 8 }, .{ .view = 9999, .gpu_ms = 10, .gpu_frame = 8 } };
+    accumulate(.{ .gpu_ms = null, .cpu_ms = 1, .wait_render_ms = 0, .wait_submit_ms = 0, .views = &a });
+    accumulate(.{ .gpu_ms = null, .cpu_ms = 1, .wait_render_ms = 0, .wait_submit_ms = 0, .views = &a });
+    accumulate(.{ .gpu_ms = null, .cpu_ms = 1, .wait_render_ms = 0, .wait_submit_ms = 0, .views = &b });
+    try testing.expectEqual(@as(u32, 4), other_views.n);
+    try testing.expectEqual(@as(f64, 6), other_views.avg());
     try testing.expectEqual(@as(u32, 3), frames);
     reset();
 }
