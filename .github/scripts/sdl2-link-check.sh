@@ -101,7 +101,19 @@ if [ -n "${SDL2_PRESENT_LIB:-}" ]; then
   fake_pc="$empty.pkg-config/pkg-config.cmd"
   mkdir -p "$(dirname "$fake_pc")"
   printf '@echo off\r\nif "%%~1"=="--list-all" goto list\r\necho -lSDL2_labelle_bogus\r\nexit /b 0\r\n:list\r\necho sdl2 SDL2 - labelle fake pkg-config\r\n' >"$fake_pc"
-  expect_success "SDL2 present, pkg-config points elsewhere" "LABELLE_SDL2_LIB=$SDL2_PRESENT_LIB" "PKG_CONFIG=$(cygpath -w "$fake_pc" 2>/dev/null || echo "$fake_pc")" --
+  fake_pc_w="$(cygpath -w "$fake_pc" 2>/dev/null || echo "$fake_pc")"
+  # Negative control: with no SDL2 in LABELLE_SDL2_LIB, the probe trusts the
+  # fake (`--exists` exits 0) and Zig's default lookup takes its flags, so the
+  # link must fail naming the bogus library. Proves the fake really affects
+  # default linking, so the success case below means pkg-config was skipped.
+  env "LABELLE_SDL2_LIB=$empty_w" "PKG_CONFIG=$fake_pc_w" zig build sdl2-link-check >"$log" 2>&1
+  code=$?
+  if [ "$code" -ne 0 ] && grep -q "SDL2_labelle_bogus" "$log"; then
+    echo "ok[fake pkg-config drives the default link]"
+  else
+    cat "$log"; echo "FAIL[fake pkg-config drives the default link]: expected a link failure naming SDL2_labelle_bogus"; failures=$((failures + 1))
+  fi
+  expect_success "SDL2 present, pkg-config points elsewhere" "LABELLE_SDL2_LIB=$SDL2_PRESENT_LIB" "PKG_CONFIG=$fake_pc_w" --
 else
   echo "FAIL: SDL2_PRESENT_LIB not set"; failures=$((failures + 1))
 fi
