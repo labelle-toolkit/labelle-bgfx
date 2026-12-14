@@ -1212,9 +1212,10 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&shader_cache_run.step);
     b.step("test-shader-cache", "Run the persistent shader cache tests").dependOn(&shader_cache_run.step);
 
-    // Per-material draw/pixel diagnostics and their device knobs (#217).
+    // Per-material draw/pixel diagnostics, GPU stats for `--profile`, and
+    // their device knobs (#217).
     const material_diag_step = b.step("test-material-diagnostics", "Run the material diagnostics tests");
-    inline for (.{ "src/gfx/material_diagnostics.zig", "src/gfx/device_knobs.zig" }) |path| {
+    inline for (.{ "src/gfx/material_diagnostics.zig", "src/gfx/device_knobs.zig", "src/gfx/gpu_stats.zig" }) |path| {
         const t = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(path),
