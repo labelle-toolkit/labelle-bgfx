@@ -69,8 +69,8 @@
         // TEMPORARY: this pins the PR branch head; it moves to the merge commit once
         // zbgfx#15 merges.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/3db1e38ff498a54944e27b7f36759cef04c7e815.tar.gz",
-            .hash = "zbgfx-0.31.0-Sm4IxAcONQe4g-8Zp6w0L1ulBClsrINfEvLyuAxDuAyA",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/9afc2a23ee289b9bc26a3894185885266d9b79ad.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxAwdNQdlqPqNyHu8kV7dNHEE0iDvy8PDPuO2jc-u",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
