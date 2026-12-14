@@ -63,9 +63,14 @@
         // merged/tagged fork commit before this lands.
         // labelle-imgui's `bridges/bgfx` must pin the SAME url + hash (its
         // `tools/check_pins.py` enforces it).
+        //
+        // labelle-bgfx#171 (epic #240): + labelle-toolkit/zbgfx#15 (opt-in non-fatal
+        // GL compile errors and bgfx::getProgramStatus), one commit on top of 45b39ee.
+        // TEMPORARY: this pins the PR branch head; it moves to the merge commit once
+        // zbgfx#15 merges.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/45b39ee1892103bc52a0fc80f27dbcbba8b54ccc.tar.gz",
-            .hash = "zbgfx-0.31.0-Sm4IxJ7cNAcFRbwzfZnbgiw1uNeRSKq8qy6xvWkqtc_m",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/3db1e38ff498a54944e27b7f36759cef04c7e815.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxAcONQe4g-8Zp6w0L1ulBClsrINfEvLyuAxDuAyA",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
