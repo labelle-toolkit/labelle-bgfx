@@ -22,7 +22,7 @@ pub fn frameEnd() void {
     var buf: [512]stats.ViewSample = undefined;
     var n: usize = 0;
     if (s.viewStats != null) {
-        for (s.viewStats[0..@min(s.numViews, buf.len)]) |v| {
+        for (s.viewStats[0..@min(s.numViewStats, buf.len)]) |v| {
             const ms = stats.gpuSpanMs(v.gpuTimeBegin, v.gpuTimeEnd, s.gpuTimerFreq) orelse continue;
             buf[n] = .{ .view = v.view, .gpu_ms = ms, .gpu_frame = v.gpuFrameNum };
             n += 1;
