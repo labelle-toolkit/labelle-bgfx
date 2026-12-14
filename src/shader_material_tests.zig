@@ -110,6 +110,22 @@ test "each material keeps its own label, and programs get serials that are never
     const c = try store.create(desc, &other);
     try std.testing.expect((try store.get(c)).program.serial != first);
 }
+test "a material keeps its whole label past 32 bytes, so a longer sibling is told apart (#221)" {
+    var gpu = Fake{};
+    var store = Store(*Fake){ .allocator = std.testing.allocator, .driver = &gpu };
+    defer store.shutdown();
+    var bytes = [_]u8{ 1, 2, 3 };
+    var a_desc = desc;
+    a_desc.label = "drone_blast_core_glow_with_sparks_primary";
+    var b_desc = desc;
+    b_desc.label = "drone_blast_core_glow_with_sparks_secondary";
+    const a = try store.create(a_desc, &bytes);
+    const b = try store.create(b_desc, &bytes);
+    try std.testing.expectEqualStrings(a_desc.label, (try store.get(a)).labelSlice());
+    try std.testing.expectEqualStrings(b_desc.label, (try store.get(b)).labelSlice());
+    // Freed with its instance: the testing allocator fails on a leak.
+    store.destroy(a);
+}
 test "stale handles never alias after destroy, shutdown or generation exhaustion" {
     var gpu = Fake{};
     var store = Store(*Fake){ .allocator = std.testing.allocator, .driver = &gpu };
@@ -181,7 +197,10 @@ fn allocationFailure(allocator: std.mem.Allocator) !void {
     var store = Store(*Fake){ .allocator = allocator, .driver = &gpu };
     defer store.shutdown();
     _ = try store.create(desc, "a");
-    _ = try store.create(desc, "a");
+    // A non-empty label, so the label copy's allocation fails too (#221).
+    var labelled = desc;
+    labelled.label = "drone_blast_core_glow_with_sparks_primary";
+    _ = try store.create(labelled, "a");
 }
 test "allocation failure has no CPU leaks" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, allocationFailure, .{});
