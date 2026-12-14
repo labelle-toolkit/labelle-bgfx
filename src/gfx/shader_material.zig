@@ -102,7 +102,7 @@ fn programFailed(instance: *const Registry.Instance) bool {
     if (program.handle < warned_serial.len and warned_serial[program.handle] != program.serial) {
         warned_serial[program.handle] = program.serial;
         const label = instance.labelSlice();
-        std.log.warn("material '{s}': the {s} shader failed to compile or link on the GPU; drawing it as a plain sprite (LABELLE_BGFX_TRACE=1 prints the compiler log)", .{
+        std.log.warn("material '{s}': the {s} shader failed to compile or link on the GPU; drawing it as a plain sprite (a Debug build with LABELLE_BGFX_TRACE=1 prints the compiler log)", .{
             if (label.len != 0) label else "<unlabelled>",
             @tagName(bgfx.getRendererType()),
         });

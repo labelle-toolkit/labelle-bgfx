@@ -157,6 +157,10 @@ fn glMain() !void {
     const renderer = bgfx.getRendererType();
     std.debug.print("PROBE: GL path, renderer={s} backbuffer={d}x{d}\n", .{ @tagName(renderer), window.width(), window.height() });
     if (renderer != .OpenGL and renderer != .OpenGLES) return error.NotGlRenderer;
+    // Map the design canvas onto the real backbuffer (state.zig otherwise
+    // assumes 800x600 and squashes the 128x64 canvas vertically), so the
+    // fraction-of-backbuffer sampling below hits the intended cells.
+    gfx.setScreenSize(window.width(), window.height());
     gfx.setDesignSize(128, 64);
     try std.testing.expect(gfx.shaderMaterialSupported());
     var pixels = [_]u8{ 255, 255, 255, 255 };
