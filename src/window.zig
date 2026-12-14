@@ -445,6 +445,9 @@ fn mainSwapChain(w: i32, h: i32) bgfx.SwapChain {
         .height = @intCast(h),
         .flags = 0,
         .formatColor = .Count,
+        // API 175 (labelle-bgfx#124): `.Count` leaves the color space to
+        // `formatColor` and the HDR10 flag, i.e. the platform default (sRGB).
+        .colorSpace = .Count,
         .formatDepthStencil = .Count,
         .depth = .{ .idx = std.math.maxInt(u16) },
         .numBackBuffers = 0,
