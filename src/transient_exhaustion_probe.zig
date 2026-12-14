@@ -1,37 +1,40 @@
-//! Transient-buffer EXHAUSTION probe (labelle-assembler#648).
+//! Transient-buffer probe (labelle-assembler#648, re-scoped for bgfx API 175
+//! in labelle-bgfx#124).
 //!
-//! The unit tests in `gfx/transient_budget.zig` prove the arithmetic. They
-//! cannot prove the thing the ticket is actually about, because the defect only
-//! exists where the numbers meet bgfx: `allocTransientVertexBuffer` asserting
-//! (Debug) or truncating (release) when the per-frame arena is short. A test
-//! that models `getAvailTransientVertexBuffer` cannot tell you that the real one
-//! agrees.
+//! #648 was a fixed per-frame transient arena: an over-subscribed batch made
+//! `allocTransientVertexBuffer` assert (Debug) or truncate (release). The fix
+//! chunks every triangle submit against `getAvailTransientVertexBuffer` and
+//! drops + counts whatever does not fit.
 //!
-//! So this probe deliberately over-subscribes a real bgfx device and asserts on
-//! the outcome:
+//! bgfx API 175 replaced that arena with one that grows on demand
+//! (`Init.limits.minTransientVbSize` is a minimum; one allocation is capped at
+//! 1 GiB). A batch that used to exhaust the arena now has to be drawn in full,
+//! so this probe drives the same production paths with a batch TWICE the old
+//! fixed capacity and asserts on a real device that:
 //!
-//!   1. **A short allocation really happens.** It asks bgfx how much transient
-//!      vertex space exists, then submits meaningfully MORE than that through
-//!      the production `submitFlatTriangles` path. If bgfx reports capacity we
-//!      cannot exceed, the probe says so and fails rather than passing vacuously
-//!      — a green run that never exhausted anything would be worthless.
-//!   2. **The process survives.** Pre-fix, this is where a Debug build trapped.
-//!   3. **The drop is recorded, exactly once.** `drop_events` counts every
-//!      dropped batch while `warned` latches after the first, which is the
-//!      warn-once contract the fix promises. Both halves are checked, because
-//!      "logged once" and "counted every time" are different claims and a
-//!      regression could break either.
-//!   4. **The submitted prefix is bounded by real capacity** — we never claim to
-//!      have drawn more than the arena could hold.
+//!   1. **bgfx reports room for all of it** (the arena really grows). If it
+//!      does not, the pin has gone back to a fixed arena and this probe's
+//!      premise is wrong: it fails rather than pass vacuously.
+//!   2. **The process survives** the oversized submit (the original #648 trap).
+//!   3. **Nothing is dropped**: `drop_events`, `dropped_vertices` and `warned`
+//!      stay at zero through the flat path, the textured path and every
+//!      material effect.
+//!   4. **It was drawn in full**: bgfx's frame stats count every triangle.
+//!
+//! The drop-recording path itself (short allocation -> suffix dropped, counted,
+//! warned once) can no longer be reached on a device without a ~1 GiB batch,
+//! so it is covered deterministically by the `drainTriangles` unit tests in
+//! `gfx/transient_budget.zig`, which run the same loop the submit paths use
+//! against a faked short allocation.
 //!
 //! Run with:  zig build transient-exhaustion-probe
 //!
 //! Prints a `PROBE_RESULT:` line and sets the exit code:
-//!   0 = TRANSIENT_EXHAUSTION_OK
+//!   0 = TRANSIENT_GROWTH_OK
 //!   2 = HEADLESS_INIT_FAILED      (no Vulkan/Metal device)
-//!   3 = NO_EXHAUSTION             (could not out-run the arena — probe is vacuous)
-//!   4 = DROP_NOT_RECORDED         (geometry vanished without being counted)
-//!   5 = WARN_NOT_ONCE_ONLY        (warn-once contract broken)
+//!   3 = ARENA_DID_NOT_GROW        (bgfx reports less room than the batch)
+//!   4 = DROP_RECORDED             (geometry was dropped)
+//!   5 = NOT_DRAWN_IN_FULL         (bgfx drew fewer triangles than submitted)
 
 const std = @import("std");
 const bgfx = @import("zbgfx").bgfx;
@@ -41,8 +44,11 @@ const Material = @import("labelle-core").backend_contract.Material;
 const W: u16 = 64;
 const H: u16 = 64;
 
-/// How far past the reported capacity to over-subscribe. Enough that the
-/// shortfall is unambiguous rather than a rounding difference.
+/// The transient vertex capacity this probe measured on the old fixed arena
+/// (bgfx API 161, default 6 MiB, this backend's vertex layout), and how far
+/// past it the batch goes. Twice the old capacity is ~12 MiB of vertices:
+/// far past where #648 used to trip, far below the 1 GiB allocation cap.
+const OLD_FIXED_CAPACITY: usize = 314572;
 const OVERSHOOT_FACTOR: usize = 2;
 
 pub fn main() !void {
@@ -75,28 +81,25 @@ pub fn main() !void {
     bgfx.touch(0);
     _ = bgfx.frame(0);
 
-    // Warm the shader/layout state up on a trivial batch so the exhaustion
-    // frame measures the arena and not first-use initialization.
+    // Warm the shader/layout state up on a trivial batch so the big frame
+    // measures the arena and not first-use initialization.
     gfx.submitFlatTriangles(&triangle(0.0));
     _ = bgfx.frame(0);
 
-    // Ask the device what the transient vertex arena actually holds. Requesting
-    // an absurd count returns the true remaining capacity rather than that count.
-    const probe_request: u32 = std.math.maxInt(u32) / 64;
-    const capacity = gfx.availTransientVertices(probe_request);
-    std.debug.print("PROBE: transient vertex capacity this frame = {d}\n", .{capacity});
+    const want_raw = OLD_FIXED_CAPACITY * OVERSHOOT_FACTOR;
+    const want = want_raw - (want_raw % 3);
+    const want_u32: u32 = @intCast(want);
 
-    if (capacity == 0 or capacity >= probe_request) {
+    const capacity = gfx.availTransientVertices(want_u32);
+    std.debug.print("PROBE: transient vertex room for a {d}-vertex batch = {d}\n", .{ want, capacity });
+    if (capacity < want_u32) {
         std.debug.print(
-            "PROBE_RESULT: NO_EXHAUSTION (capacity {d} is unusable as a bound — cannot over-subscribe)\n",
-            .{capacity},
+            "PROBE_RESULT: ARENA_DID_NOT_GROW (room {d} < batch {d}; fixed arena again? see the drop tests)\n",
+            .{ capacity, want },
         );
         std.process.exit(3);
     }
 
-    // Build a batch comfortably larger than the arena, rounded to whole triangles.
-    const want_raw = @as(usize, capacity) * OVERSHOOT_FACTOR;
-    const want = want_raw - (want_raw % 3);
     const verts = try allocator.alloc(@TypeOf(triangle(0.0)[0]), want);
     defer allocator.free(verts);
     for (0..want / 3) |t| {
@@ -105,53 +108,26 @@ pub fn main() !void {
         verts[t * 3 + 1] = tri[1];
         verts[t * 3 + 2] = tri[2];
     }
-    std.debug.print("PROBE: submitting {d} vertices into a {d}-vertex arena\n", .{ want, capacity });
 
-    // THE MOMENT UNDER TEST. Pre-fix this called allocTransientVertexBuffer with
-    // `want` and bgfx asserted here in Debug.
+    // Flat path.
+    std.debug.print("PROBE: submitting {d} vertices ({d}x the old fixed arena)\n", .{ want, OVERSHOOT_FACTOR });
     gfx.submitFlatTriangles(verts);
     _ = bgfx.frame(0);
-    std.debug.print("PROBE: survived the over-subscribed submit (no assert)\n", .{});
+    std.debug.print("PROBE: survived the oversized submit (no assert)\n", .{});
+    try expectNoDrops("flat");
+    try expectDrawn("flat", want / 3);
 
-    const stats = gfx.transientDropStats();
-    std.debug.print(
-        "PROBE: drop_events={d} dropped_vertices={d} warned={}\n",
-        .{ stats.drop_events, stats.dropped_vertices, stats.warned },
-    );
-
-    const expected_drop = want - (capacity - capacity % 3);
-    // Exact prefix accounting catches both skipped rendering and over-allocation.
-    if (stats.drop_events != 1 or stats.dropped_vertices != expected_drop) {
-        std.debug.print("PROBE_RESULT: DROP_NOT_RECORDED (geometry went missing uncounted)\n", .{});
-        std.process.exit(4);
-    }
-    // Never report dropping more than we submitted.
-    if (stats.dropped_vertices > want) {
-        std.debug.print(
-            "PROBE_RESULT: DROP_NOT_RECORDED (dropped {d} > submitted {d})\n",
-            .{ stats.dropped_vertices, want },
-        );
-        std.process.exit(4);
-    }
-
-    // Warn-once: a second starved submit must add an event without re-warning.
-    const events_before = stats.drop_events;
+    // Textured path, same batch.
     const white = [4]u8{ 255, 255, 255, 255 };
     const texture = bgfx.createTexture2D(1, 1, false, 1, .RGBA8, 0, bgfx.copy(&white, 4), 0);
-    // Exercise the textured production path against the same full-frame limit.
     gfx.submitTexturedTriangles(verts, texture);
     _ = bgfx.frame(0);
-    const after = gfx.transientDropStats();
-    if (!after.warned or after.drop_events != events_before + 1 or after.dropped_vertices != 2 * expected_drop) {
-        std.debug.print(
-            "PROBE_RESULT: WARN_NOT_ONCE_ONLY (warned={} events {d} -> {d})\n",
-            .{ after.warned, events_before, after.drop_events },
-        );
-        std.process.exit(5);
-    }
+    try expectNoDrops("textured");
+    try expectDrawn("textured", want / 3);
 
-    // Exercise the public material dispatch, including a valid LUT so
-    // palette_swap cannot silently fall back to the textured path.
+    // Material dispatch, including a valid LUT so palette_swap cannot silently
+    // fall back to the textured path. Each effect draws one quad in the same
+    // frame as an oversized flat batch, and none of it may be dropped.
     const pixels = try allocator.dupe(u8, &white);
     defer allocator.free(pixels);
     const sprite = try gfx.uploadTexture(.{ .pixels = pixels, .width = 1, .height = 1 });
@@ -163,34 +139,15 @@ pub fn main() !void {
         } };
         const rect = gfx.Rectangle{ .x = 0, .y = 0, .width = 1, .height = 1 };
         const origin = gfx.Vector2{ .x = 0, .y = 0 };
-        const room = gfx.availTransientVertices(probe_request);
-        const before_material = gfx.transientDropStats();
+        gfx.submitFlatTriangles(verts);
         gfx.drawTextureProMaterial(sprite, rect, rect, origin, 0, gfx.white, material);
-        if (gfx.availTransientVertices(probe_request) != room - 6 or
-            gfx.transientDropStats().drop_events != before_material.drop_events)
-            return error.MaterialDidNotRender;
-        // Fill the remainder, leaving fewer than one triangle. A fixed
-        // material quad must be rejected and account for all six vertices.
-        const remaining_room = gfx.availTransientVertices(probe_request);
-        gfx.submitFlatTriangles(verts[0 .. remaining_room - remaining_room % 3]);
-        const before_drop = gfx.transientDropStats();
-        gfx.drawTextureProMaterial(sprite, rect, rect, origin, 0, gfx.white, material);
-        const dropped = gfx.transientDropStats();
-        if (dropped.drop_events != before_drop.drop_events + 1 or
-            dropped.dropped_vertices != before_drop.dropped_vertices + 6)
-            return error.MaterialDropNotRecorded;
         _ = bgfx.frame(0);
-        // The next frame must recover: the guard cannot latch rendering off.
-        const recovered_room = gfx.availTransientVertices(probe_request);
-        gfx.drawTextureProMaterial(sprite, rect, rect, origin, 0, gfx.white, material);
-        if (gfx.availTransientVertices(probe_request) != recovered_room - 6 or
-            gfx.transientDropStats().drop_events != dropped.drop_events)
-            return error.MaterialDidNotRecover;
-        _ = bgfx.frame(0);
-        std.debug.print("PROBE: {s} rendered, dropped exactly 6, recovered next frame\n", .{@tagName(effect)});
+        try expectNoDrops(@tagName(effect));
+        try expectDrawn(@tagName(effect), want / 3 + 2);
+        std.debug.print("PROBE: {s} rendered after an oversized batch, nothing dropped\n", .{@tagName(effect)});
     }
 
-    std.debug.print("PROBE_RESULT: TRANSIENT_EXHAUSTION_OK\n", .{});
+    std.debug.print("PROBE_RESULT: TRANSIENT_GROWTH_OK\n", .{});
     bgfx.destroyTexture(texture);
     gfx.unloadTexture(sprite);
     gfx.shutdownPrograms();
@@ -200,8 +157,31 @@ pub fn main() !void {
     bgfx.shutdown();
 }
 
-/// One screen-space triangle in NDC, nudged by `off` so successive triangles
-/// are not bit-identical (nothing here depends on where they land).
+fn expectNoDrops(what: []const u8) !void {
+    const stats = gfx.transientDropStats();
+    std.debug.print(
+        "PROBE: {s}: drop_events={d} dropped_vertices={d} warned={}\n",
+        .{ what, stats.drop_events, stats.dropped_vertices, stats.warned },
+    );
+    if (stats.drop_events != 0 or stats.dropped_vertices != 0 or stats.warned) {
+        std.debug.print("PROBE_RESULT: DROP_RECORDED ({s})\n", .{what});
+        std.process.exit(4);
+    }
+}
+
+/// Reads bgfx's per-frame primitive count for the batch frame. bgfx renders a
+/// frame on the NEXT `bgfx.frame` call (the API thread runs one frame ahead),
+/// so one empty frame is pushed first; its stats then describe the batch.
+fn expectDrawn(what: []const u8, triangles: usize) !void {
+    _ = bgfx.frame(0);
+    const drawn = bgfx.getStats().*.numPrims[0]; // Topology::TriList
+    std.debug.print("PROBE: {s}: bgfx drew {d} triangles (need >= {d})\n", .{ what, drawn, triangles });
+    if (drawn < triangles) {
+        std.debug.print("PROBE_RESULT: NOT_DRAWN_IN_FULL ({s}: {d} < {d} triangles)\n", .{ what, drawn, triangles });
+        std.process.exit(5);
+    }
+}
+
 fn triangle(off: f32) [3]gfx.PosTexColorVertex {
     return .{
         .{ .x = -0.5 + off, .y = -0.5, .u = 0, .v = 0, .abgr = 0xff0000ff },

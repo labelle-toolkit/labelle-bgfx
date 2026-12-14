@@ -438,6 +438,20 @@ fn captureFrame(_this: *CallbackInterface, data: [*c]u8, size: u32) callconv(.c)
     _ = .{ _this, data, size };
 }
 
+/// bgfx API 175 hands parallelisable work (e.g. texture conversion) to the
+/// callback. This backend runs no job system, so the whole range runs inline
+/// on the calling thread, the same as zbgfx's `DefaultZigCallbackVTable`.
+fn parallelFor(
+    _this: *CallbackInterface,
+    num: u32,
+    grain: u32,
+    fce: *const zbgfx.callbacks.JobFn,
+    user_data: [*c]u8,
+) callconv(.c) void {
+    _ = .{ _this, grain };
+    fce(0, num, user_data);
+}
+
 /// The vtable itself. `const` + comptime-initialised so it lives in read-only
 /// data for the whole process — bgfx holds the pointer for the lifetime of the
 /// context and calls into it from the render thread.
@@ -454,6 +468,7 @@ const vtable: CallbackVtbl = .{
     .capture_begin = captureBegin,
     .capture_end = captureEnd,
     .capture_frame = captureFrame,
+    .parallel_for = parallelFor,
 };
 
 /// The interface object handed to `Init.callback`. A single mutable global (not
