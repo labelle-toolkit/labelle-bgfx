@@ -45,13 +45,22 @@ Since the bgfx API 161 vendor (#119):
 
 ## Custom mouse pointers
 
-The window module exposes two optional backend APIs:
+The window module exposes these optional backend APIs:
 
 - `setCursorVisible(visible: bool) bool`: hide the system pointer for a
   game-drawn overlay, or restore it. Returns false when unsupported or no window
   exists. Calls before window creation are not queued.
 - `isCursorOverWindow() bool`: true while a mouse/pen is over the focused
   desktop window or browser canvas. Browser touch input is excluded.
+- `setCursorImage(width, height, rgba, hotspot_x, hotspot_y) bool`: desktop
+  only. Install a native cursor from tightly packed RGBA8 pixels (top-left
+  origin, hotspot inside the image). GLFW copies the pixels, so the native
+  pointer avoids the render/display delay of a game-drawn overlay. Invalid
+  input keeps the installed cursor. Returns false on web, Android or without a
+  window.
+- `clearCursorImage()`: restore the default cursor shape and free the image.
+  Visibility is separate: call `setCursorVisible(true)` too if it was hidden.
+  `closeWindow()` frees the image.
 
 Game scripts should use the shared engine API, `game.setCursorVisible(...)`
 and `game.isCursorOverWindow()`. The assembler binds these to the window after
@@ -60,7 +69,7 @@ This requires the companion shared-cursor core, engine and assembler changes.
 
 The `window` declarations here implement that optional core interface. Backend
 standalone applications (including the examples below) may call them directly;
-game scripts do not need a backend import. Native image cursors remain deferred.
+game scripts do not need a backend import.
 
 Call from the window/draw thread, after initialization. Each frame, compute
 `show = custom_cursor_enabled and window.isCursorOverWindow()`, then call
@@ -74,7 +83,8 @@ camera. Backend input coordinates are framebuffer pixels. Position the image at
 `mouse_position - hotspot * scale`, scaling the artwork and hotspot equally;
 never apply the world camera/letterbox transform to those coordinates. Keep
 ImGui's built-in `MouseDrawCursor` disabled so it does not add a second pointer.
-The game owns cursor art and scaling; native image cursors are deferred.
+The game owns cursor art and scaling. On desktop, `setCursorImage` is the
+native alternative to this overlay.
 
 Desktop uses GLFW's hidden/normal modes. Web styles only `Module.canvas`, keeps
 the surrounding page untouched, and restores the previous inline cursor value
