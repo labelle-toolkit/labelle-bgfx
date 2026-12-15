@@ -65,12 +65,12 @@
         // `tools/check_pins.py` enforces it).
         //
         // labelle-bgfx#171 (epic #240): + labelle-toolkit/zbgfx#15 (opt-in non-fatal
-        // GL compile errors and bgfx::getProgramStatus), branch head 76456e5 on 45b39ee.
+        // GL compile errors and bgfx::getProgramStatus), branch head d0338e3 on 45b39ee.
         // TEMPORARY: this pins the PR branch head; it moves to the merge commit once
         // zbgfx#15 merges.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/76456e5bce78fde72dc32d9e41c02d171a016bd9.tar.gz",
-            .hash = "zbgfx-0.31.0-Sm4IxBkhNQe6VK5Bi5pmP-noUWHKSVy5zKdOwyfmvoz3",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/d0338e361d6113c7d45fe4183856f996dc5186c1.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxOYiNQcDzobSZkNMNRgkT4pdjlp51x3Hf53_oZeP",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
