@@ -70,7 +70,7 @@ fn androidLogFn(
 // the shared InputManager JNI glue. `gameInit` registers it once at startup,
 // before the first frame's gamepad poll.
 //
-// This replaces the previous sokol-compat shims (`sapp_android_get_native_-
+// This replaces the previous compat shims (`sapp_android_get_native_-
 // activity`, inert `labelle_android_gamepad_init/_shutdown`): the `.so` now
 // exports a REAL JNI bridge and no fake `sapp_*` symbols.
 
@@ -289,34 +289,12 @@ fn gameInit() callconv(.c) void {
     // The engine works in the DESIGN canvas (config height) — the gfx
     // backend aspect-fits design→surface (setScreenSize/setDesignSize in
     // gameFrame), so the engine must NOT be told the raw surface height or
-    // its coordinate math conflicts with the backend's fit. Matches the
-    // sokol Android template (which uses the config `screen_h`, not the
-    // ANativeWindow size). (An earlier revision fed the real surface height
-    // here — correct only before the backend had a design-size system.)
+    // its coordinate math conflicts with the backend's fit (use the config
+    // `screen_h`, not the ANativeWindow size). (An earlier revision fed the
+    // real surface height here — correct only before the backend had a
+    // design-size system.)
     g.setScreenHeight(@as(f32, @floatFromInt(screen_h)));
 
-    // Script Runtime Contract bind (labelle-engine#749 / labelle-assembler#593):
-    // hand the game to the engine's script_contract once, right after Game.init
-    // and BEFORE the assembler's init code below runs the scripting plugin's
-    // setup (which boots the VM against the exported C surface). Double
-    // @hasDecl gate — engine exposes the contract AND the assembler generated
-    // the `scripting_enabled` flag — mirroring the desktop template (and the
-    // fullscreen/vsync drain convention), so older engines and script-less
-    // projects build unchanged. The per-frame twin,
-    // `script_contract.drainEvents`, rides the assembler's tick_code
-    // splice in gameFrame — between the plugin ticks and g.dispatchEvents().
-    if (comptime @hasDecl(engine, "script_contract") and @hasDecl(@This(), "scripting_enabled")) {
-        engine.script_contract.bind(&g);
-        // Paired teardown BEFORE g.deinit(): the contract owns
-        // subscription/inbox/emit-arena state through g.allocator and
-        // must release it (and drop the game pointer) while the game
-        // is still alive — otherwise the debug allocator reports the
-        // contract's state as leaked and the exports stay bound to a
-        // dying game.
-    }
-    defer if (comptime @hasDecl(engine, "script_contract") and @hasDecl(@This(), "scripting_enabled")) {
-        engine.script_contract.unbind();
-    };
     // Resolve the verification knobs once (see their declarations above).
     // Both are `@hasDecl`/env gated, so this is a no-op on a release APK and on
     // backends predating the helpers.
@@ -353,7 +331,7 @@ fn gameInit() callconv(.c) void {
 {{preview_setup}}{{init_code}}
     // Start the screenshot delay clock HERE, after the project's setup and
     // scene load have run — not before them. Scene/plugin init on a device is
-    // slow (asset upload, script VM boot), and a baseline taken ahead of it
+    // slow (asset upload), and a baseline taken ahead of it
     // spends the delay on work the capture was never meant to measure: with
     // `--after=2` and a 1.5 s init, the capture lands 0.5 s into the run. The
     // fixed-timestep path is unaffected either way (it counts SIMULATED frames
@@ -395,12 +373,12 @@ fn gameFrame() callconv(.c) void {
     frame_index += 1;
     // Engine works in the DESIGN canvas (config height); the gfx backend
     // owns the design→surface aspect-fit below. Keep these consistent with
-    // gameInit and the sokol Android template.
+    // gameInit.
     g.setScreenHeight(@as(f32, @floatFromInt(screen_h)));
     // Feed the gfx backend the REAL surface size (physical) + the design
     // canvas (config), so it aspect-fits the 800x600-style design space
     // into the device's actual resolution. Per-frame because the surface
-    // can change (rotation, pause/resume). Mirrors the sokol Android template.
+    // can change (rotation, pause/resume).
     BackendGfxType.setScreenSize(window.width(), window.height());
     BackendGfxType.setDesignSize(@intCast(screen_w), @intCast(screen_h));
 {{preview_heartbeat}}{{tick_code}}    g.tick(dt);
