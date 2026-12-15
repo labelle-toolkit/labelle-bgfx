@@ -1204,30 +1204,27 @@ pub fn submitFlatTriangles(vertices: []const PosTexColorVertex) void {
     };
     bgfx.setViewTransform(active_view, &identity, &identity);
 
-    const total: u32 = @intCast(vertices.len);
-    var offset: u32 = 0;
-    while (offset < total) {
-        const remaining = total - offset;
-        const avail = bgfx.getAvailTransientVertexBuffer(remaining, &vertex_layout);
-        const chunk = transient_budget.nextTriangleChunk(remaining, avail) orelse {
-            noteTransientDrop("flat triangles", "vertex", remaining);
-            return;
-        };
+    const Sink = struct {
+        vertices: []const PosTexColorVertex,
+        pub fn avail(_: @This(), remaining: u32) u32 {
+            return bgfx.getAvailTransientVertexBuffer(remaining, &vertex_layout);
+        }
+        pub fn submit(self: @This(), offset: u32, chunk: u32) void {
+            var tvb: bgfx.TransientVertexBuffer = undefined;
+            bgfx.allocTransientVertexBuffer(&tvb, chunk, &vertex_layout);
 
-        var tvb: bgfx.TransientVertexBuffer = undefined;
-        bgfx.allocTransientVertexBuffer(&tvb, chunk, &vertex_layout);
+            const dest: [*]PosTexColorVertex = @ptrCast(@alignCast(tvb.data));
+            @memcpy(dest[0..chunk], self.vertices[offset..][0..chunk]);
 
-        const dest: [*]PosTexColorVertex = @ptrCast(@alignCast(tvb.data));
-        @memcpy(dest[0..chunk], vertices[offset..][0..chunk]);
-
-        bgfx.setTransientVertexBuffer(0, &tvb, 0, chunk);
-        // Bind 1x1 white texture so the shader computes: white * vertex_color = vertex_color
-        bgfx.setTexture(0, s_tex_uniform, white_texture, 0);
-        bgfx.setState(bgfx.StateFlags_WriteRgb | bgfx.StateFlags_WriteA | STATE_BLEND_ALPHA, 0);
-        submitProgram(active_view, sprite_program);
-
-        offset += chunk;
-    }
+            bgfx.setTransientVertexBuffer(0, &tvb, 0, chunk);
+            // Bind 1x1 white texture so the shader computes: white * vertex_color = vertex_color
+            bgfx.setTexture(0, s_tex_uniform, white_texture, 0);
+            bgfx.setState(bgfx.StateFlags_WriteRgb | bgfx.StateFlags_WriteA | STATE_BLEND_ALPHA, 0);
+            submitProgram(active_view, sprite_program);
+        }
+    };
+    const dropped = transient_budget.drainTriangles(@intCast(vertices.len), Sink{ .vertices = vertices });
+    if (dropped != 0) noteTransientDrop("flat triangles", "vertex", dropped);
 }
 
 /// Textured twin of `submitFlatTriangles`, chunked identically (#648).
@@ -1246,31 +1243,32 @@ pub fn submitTexturedTriangles(vertices: []const PosTexColorVertex, texture_hand
     };
     bgfx.setViewTransform(active_view, &identity, &identity);
 
-    const total: u32 = @intCast(vertices.len);
-    var offset: u32 = 0;
-    while (offset < total) {
-        const remaining = total - offset;
-        const avail = bgfx.getAvailTransientVertexBuffer(remaining, &vertex_layout);
-        const chunk = transient_budget.nextTriangleChunk(remaining, avail) orelse {
-            noteTransientDrop("textured triangles", "vertex", remaining);
-            return;
-        };
+    const Sink = struct {
+        vertices: []const PosTexColorVertex,
+        texture_handle: bgfx.TextureHandle,
+        pub fn avail(_: @This(), remaining: u32) u32 {
+            return bgfx.getAvailTransientVertexBuffer(remaining, &vertex_layout);
+        }
+        pub fn submit(self: @This(), offset: u32, chunk: u32) void {
+            var tvb: bgfx.TransientVertexBuffer = undefined;
+            bgfx.allocTransientVertexBuffer(&tvb, chunk, &vertex_layout);
 
-        var tvb: bgfx.TransientVertexBuffer = undefined;
-        bgfx.allocTransientVertexBuffer(&tvb, chunk, &vertex_layout);
+            const dest_ptr: [*]PosTexColorVertex = @ptrCast(@alignCast(tvb.data));
+            @memcpy(dest_ptr[0..chunk], self.vertices[offset..][0..chunk]);
 
-        const dest_ptr: [*]PosTexColorVertex = @ptrCast(@alignCast(tvb.data));
-        @memcpy(dest_ptr[0..chunk], vertices[offset..][0..chunk]);
-
-        bgfx.setTransientVertexBuffer(0, &tvb, 0, chunk);
-        // UINT32_MAX inherits the sampler flags stored when the texture was
-        // created. Zero overrides them with linear/wrap, defeating point uploads.
-        bgfx.setTexture(0, s_tex_uniform, texture_handle, std.math.maxInt(u32));
-        bgfx.setState(bgfx.StateFlags_WriteRgb | bgfx.StateFlags_WriteA | STATE_BLEND_ALPHA, 0);
-        submitProgram(active_view, sprite_program);
-
-        offset += chunk;
-    }
+            bgfx.setTransientVertexBuffer(0, &tvb, 0, chunk);
+            // UINT32_MAX inherits the sampler flags stored when the texture was
+            // created. Zero overrides them with linear/wrap, defeating point uploads.
+            bgfx.setTexture(0, s_tex_uniform, self.texture_handle, std.math.maxInt(u32));
+            bgfx.setState(bgfx.StateFlags_WriteRgb | bgfx.StateFlags_WriteA | STATE_BLEND_ALPHA, 0);
+            submitProgram(active_view, sprite_program);
+        }
+    };
+    const dropped = transient_budget.drainTriangles(
+        @intCast(vertices.len),
+        Sink{ .vertices = vertices, .texture_handle = texture_handle },
+    );
+    if (dropped != 0) noteTransientDrop("textured triangles", "vertex", dropped);
 }
 
 /// Submit an INDEXED textured triangle mesh through the sprite program — the

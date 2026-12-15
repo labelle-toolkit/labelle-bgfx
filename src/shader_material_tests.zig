@@ -110,6 +110,22 @@ test "each material keeps its own label, and programs get serials that are never
     const c = try store.create(desc, &other);
     try std.testing.expect((try store.get(c)).program.serial != first);
 }
+test "a material keeps its whole label past 32 bytes, so a longer sibling is told apart (#221)" {
+    var gpu = Fake{};
+    var store = Store(*Fake){ .allocator = std.testing.allocator, .driver = &gpu };
+    defer store.shutdown();
+    var bytes = [_]u8{ 1, 2, 3 };
+    var a_desc = desc;
+    a_desc.label = "drone_blast_core_glow_with_sparks_primary";
+    var b_desc = desc;
+    b_desc.label = "drone_blast_core_glow_with_sparks_secondary";
+    const a = try store.create(a_desc, &bytes);
+    const b = try store.create(b_desc, &bytes);
+    try std.testing.expectEqualStrings(a_desc.label, (try store.get(a)).labelSlice());
+    try std.testing.expectEqualStrings(b_desc.label, (try store.get(b)).labelSlice());
+    // Freed with its instance: the testing allocator fails on a leak.
+    store.destroy(a);
+}
 test "stale handles never alias after destroy, shutdown or generation exhaustion" {
     var gpu = Fake{};
     var store = Store(*Fake){ .allocator = std.testing.allocator, .driver = &gpu };
@@ -181,7 +197,10 @@ fn allocationFailure(allocator: std.mem.Allocator) !void {
     var store = Store(*Fake){ .allocator = allocator, .driver = &gpu };
     defer store.shutdown();
     _ = try store.create(desc, "a");
-    _ = try store.create(desc, "a");
+    // A non-empty label, so the label copy's allocation fails too (#221).
+    var labelled = desc;
+    labelled.label = "drone_blast_core_glow_with_sparks_primary";
+    _ = try store.create(labelled, "a");
 }
 test "allocation failure has no CPU leaks" {
     try std.testing.checkAllAllocationFailures(std.testing.allocator, allocationFailure, .{});
@@ -206,6 +225,57 @@ test "all released GLSL binary schemas remain readable" {
     const shaders = @import("shaders.zig");
     inline for (@typeInfo(shaders).@"struct".decl_names) |decl_name| {
         if (comptime std.mem.startsWith(u8, decl_name, "fs_") and std.mem.endsWith(u8, decl_name, "_glsl")) _ = try binary.read(&@field(shaders, decl_name));
+    }
+}
+
+/// Rewrite a v14 container as v12 (#124): v14 only widened each uniform's
+/// array count from u8 to u16 (bgfx_p.h `readUniformNum`).
+fn downgradeToV12(v14: []const u8, out: []u8) []u8 {
+    std.debug.assert(v14[3] == 14);
+    var i: usize = 20; // magic, varying hashes, raw srv/uav masks
+    var o: usize = 22;
+    @memcpy(out[0..22], v14[0..22]);
+    out[3] = 12;
+    const count = std.mem.readInt(u16, v14[i..][0..2], .little);
+    i += 2;
+    for (0..count) |_| {
+        const head = 1 + @as(usize, v14[i]) + 1; // name length, name, type
+        @memcpy(out[o..][0..head], v14[i..][0..head]);
+        i += head;
+        o += head;
+        std.debug.assert(v14[i + 1] == 0); // count fits in a u8
+        out[o] = v14[i];
+        i += 2;
+        o += 1;
+        @memcpy(out[o..][0..8], v14[i..][0..8]); // register, count, tex info/format
+        i += 8;
+        o += 8;
+    }
+    @memcpy(out[o..][0 .. v14.len - i], v14[i..]);
+    return out[0 .. o + v14.len - i];
+}
+
+test "v12 containers (API 161 shaderc) still read; v11 and v13 reject (#124)" {
+    const shaders = @import("shaders.zig");
+    inline for (.{ "fs_flash_glsl", "fs_palette_spv", "fs_flash_mtl" }) |name| {
+        const v14: []const u8 = &@field(shaders, name);
+        var buf: [4096]u8 = undefined;
+        const v12 = downgradeToV12(v14, &buf);
+        const a = try binary.read(v14);
+        const b = try binary.read(v12);
+        try std.testing.expectEqual(a.len, b.len);
+        for (a.bindings[0..a.len], b.bindings[0..b.len]) |x, y| {
+            try std.testing.expectEqualStrings(x.name, y.name);
+            try std.testing.expectEqual(x.kind, y.kind);
+            try std.testing.expectEqual(x.count, y.count);
+            try std.testing.expectEqual(x.register, y.register);
+        }
+        try std.testing.expectEqualSlices(u8, a.code, b.code);
+        try std.testing.expectEqualSlices(u8, a.trailer, b.trailer);
+        for ([_]u8{ 11, 13 }) |version| {
+            buf[3] = version;
+            try std.testing.expectError(error.InvalidShader, binary.read(buf[0..v12.len]));
+        }
     }
 }
 

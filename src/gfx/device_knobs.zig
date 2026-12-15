@@ -28,11 +28,12 @@ var file_buf: [4096]u8 = undefined;
 var file_text: []const u8 = &.{};
 var file_loaded = false;
 
-/// Read the knob file once (Android, debuggable only). Call from the thread
-/// that inits bgfx, before the knobs are read anywhere else.
+/// Read the knob file once per bgfx context (Android, debuggable only). Call
+/// from the thread that inits bgfx, before the knobs are read anywhere else.
 pub fn load() void {
     if (file_loaded) return;
     file_loaded = true;
+    file_text = &.{};
     if (comptime !is_android) return;
     if (!labelle_bgfx_is_debuggable()) return;
     const dir = labelle_bgfx_internal_data_path() orelse return;
@@ -42,6 +43,13 @@ pub fn load() void {
     defer _ = std.c.fclose(file);
     const n = std.c.fread(&file_buf, 1, file_buf.len, file);
     file_text = file_buf[0..n];
+}
+
+/// A new bgfx context starts: the next `load` re-reads the knob file, so a
+/// `files/labelle_env` edited while an Android surface was down takes effect
+/// when the context is restored. Once per context, never per frame.
+pub fn contextStarted() void {
+    file_loaded = false;
 }
 
 /// The knob's value, or null when unset or empty.
@@ -72,4 +80,15 @@ test "the knob file parse: first match, comments, blanks and empty values" {
     try std.testing.expectEqualStrings("120", fromText(text, "LABELLE_BGFX_MATERIAL_STATS").?);
     try std.testing.expect(fromText(text, "LABELLE_BGFX_MATERIAL_SKIP") == null);
     try std.testing.expect(fromText(text, "LABELLE_BGFX_MATERIAL") == null);
+}
+
+test "a new context re-reads the knob file" {
+    file_loaded = true;
+    file_text = "LABELLE_BGFX_GPU_STATS=120\n";
+    load(); // already loaded: kept as is
+    try std.testing.expectEqualStrings("120", fromText(file_text, "LABELLE_BGFX_GPU_STATS").?);
+    contextStarted();
+    try std.testing.expect(!file_loaded);
+    load(); // re-read; off Android there is no file, so the cache empties
+    try std.testing.expectEqual(@as(usize, 0), file_text.len);
 }

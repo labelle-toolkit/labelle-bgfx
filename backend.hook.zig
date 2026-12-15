@@ -751,6 +751,20 @@ fn emccEnvironmentKey(key: []const u8) bool {
     return false;
 }
 
+/// Show `run`'s stderr only if the emcc link fails (#167). The first emcc run
+/// on a fresh emsdk prints `shared:INFO: (Emscripten: Running sanity checks)`
+/// to stderr. Zig prints any stderr from a successful Run step under a
+/// `failed command:` header, so a green cold link looked like a failure.
+/// A Run step with captured stderr still prints it when the process fails.
+/// The capture lands next to the emcc outputs; installs of that directory
+/// exclude it with `emcc_stderr_basename`.
+pub fn quietEmccStderr(run: *std.Build.Step.Run) void {
+    _ = run.captureStdErr(.{ .basename = emcc_stderr_basename });
+}
+
+/// File name of the captured emcc stderr (#167). Not part of the web output.
+pub const emcc_stderr_basename = "emcc.stderr";
+
 /// The filesystem `emToolPath` probes in a real build (configure time).
 const BuildFs = struct {
     b: *std.Build,
@@ -842,6 +856,7 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     // Run under the SAME emsdk's `.emscripten` (#161): an inherited EM_CONFIG
     // naming another SDK would otherwise redirect this emcc's tools.
     pinEmConfig(emcc, em.em_config);
+    quietEmccStderr(emcc);
     // Dependency fallback, not yet activated (#163): activate it before emcc runs.
     // The activate step itself waits for `lib_main`, so it runs after every
     // compile the game needs, including any other package's own emsdk
@@ -896,6 +911,7 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
         .source_dir = out_file.dirname(),
         .install_dir = .prefix,
         .install_subdir = "web",
+        .exclude_extensions = &.{emcc_stderr_basename},
     });
     install.step.dependOn(&emcc.step);
     return install;

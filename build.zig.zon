@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x9cd73c2cb5d6d1eb,
     .name = .labelle_bgfx,
-    .version = "0.45.0",
+    .version = "0.47.0",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // Browser persistent storage (IndexedDB bridge), wasm-only (lazy).
@@ -49,12 +49,23 @@
         // sits with the rest of the toolkit and so upstreaming is a normal PR;
         // the Codeberg copy is stale and should not be repinned.
         // #188: released generic Vulkan pre-rotation; all three consumers use this pin.
-        // v0.13.0 is v0.12.3 ported to Zig 0.17.1 (same bgfx API 161 vendor).
+        // v0.13.0 was v0.12.3 ported to Zig 0.17.1 (same bgfx API 161 vendor).
+        //
+        // Upstream sync (labelle-bgfx#124, epic #243): the fork is rebuilt as
+        // upstream cyberegoorg/zbgfx 4ad90f0 (bgfx API 175, shaderc container
+        // v14) plus a thin patch series on branch `sync/upstream-4ad90f0`
+        // (labelle-toolkit/zbgfx#16): screen_shot `_format` (now f3ebb47),
+        // x86 SSE4.2, `-Dvideo` gate, wasm32-emscripten, Vulkan `_init.reset`
+        // at init, #188 Vulkan pre-rotation + upright readback, and bx's
+        // posix_spawn addchdir call gated to Android API 34+. Upstream
+        // already carries the ASTC table, the bx/bimg fixes and Zig 0.17.
+        // TEMPORARY: this pins the unmerged branch head. It must move to a
+        // merged/tagged fork commit before this lands.
         // labelle-imgui's `bridges/bgfx` must pin the SAME url + hash (its
         // `tools/check_pins.py` enforces it).
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/refs/tags/v0.13.0.tar.gz",
-            .hash = "zbgfx-0.13.0-Sm4IxAJXDQcDwnM2AIuhGSVZVenOKlymA3LhRLRpGa6G",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/45b39ee1892103bc52a0fc80f27dbcbba8b54ccc.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxJ7cNAcFRbwzfZnbgiw1uNeRSKq8qy6xvWkqtc_m",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",

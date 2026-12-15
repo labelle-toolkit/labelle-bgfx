@@ -670,6 +670,12 @@ pub const shaderMaterialSupported = shader_materials.supported;
 pub const shaderMaterialContextStarted = shader_materials.contextStarted;
 pub const shaderMaterialFrameEnd = shader_materials.frameEnd;
 
+// GPU time for `--profile` (labelle-bgfx#217): bgfx's profiler, read after
+// each presented frame. Render-thread-only, like the shader materials.
+const gpu_profile = @import("gfx/gpu_profile.zig");
+pub const gpuProfileContextStarted = gpu_profile.contextStarted;
+pub const gpuProfileFrameEnd = gpu_profile.frameEnd;
+
 test "compile probe: generic shader material GPU paths" {
     var never = false;
     _ = &never;

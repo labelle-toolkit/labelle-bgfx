@@ -445,6 +445,9 @@ fn mainSwapChain(w: i32, h: i32) bgfx.SwapChain {
         .height = @intCast(h),
         .flags = 0,
         .formatColor = .Count,
+        // API 175 (labelle-bgfx#124): `.Count` leaves the color space to
+        // `formatColor` and the HDR10 flag, i.e. the platform default (sRGB).
+        .colorSpace = .Count,
         .formatDepthStencil = .Count,
         .depth = .{ .idx = std.math.maxInt(u16) },
         .numBackBuffers = 0,
@@ -549,6 +552,7 @@ fn initWindowWasm(w: i32, h: i32) void {
     if (!bgfx.init(&init)) return;
     if (!acceptInitRenderer(init.type)) return;
     gfx.shaderMaterialContextStarted();
+    gfx.gpuProfileContextStarted();
 
     bgfx.setViewClear(0, 0x0001 | 0x0002, clear_color, 1.0, 0);
     bgfx.setViewRect(0, 0, 0, @intCast(w), @intCast(h), 0.0, 1.0);
@@ -599,6 +603,7 @@ fn initWindowAndroid(w: i32, h: i32) void {
     }
     if (!acceptInitRenderer(init.type)) return;
     gfx.shaderMaterialContextStarted();
+    gfx.gpuProfileContextStarted();
 
     bgfx.setViewClear(0, 0x0001 | 0x0002, clear_color, 1.0, 0);
     bgfx.setViewRect(0, 0, 0, @intCast(w), @intCast(h), 0.0, 1.0);
@@ -768,6 +773,8 @@ fn initWindowDesktop(w: i32, h: i32, title: [:0]const u8) void {
     }
 
     gfx.shaderMaterialContextStarted();
+
+    gfx.gpuProfileContextStarted();
     bgfx.setViewClear(0, 0x0001 | 0x0002, clear_color, 1.0, 0);
     bgfx.setViewRect(0, 0, 0, @intCast(screen_w), @intCast(screen_h), 0.0, 1.0);
 
@@ -895,6 +902,8 @@ pub fn initHeadless(w: i32, h: i32) bool {
     }
 
     gfx.shaderMaterialContextStarted();
+
+    gfx.gpuProfileContextStarted();
 
     // Both init and the framebuffer succeeded — commit the window globals now.
     screen_w = w;
@@ -1973,6 +1982,7 @@ pub fn endFrame() void {
     }
     _ = bgfx.frame(0);
     gfx.shaderMaterialFrameEnd();
+    gfx.gpuProfileFrameEnd();
     // The real per-frame submit (every platform's game loop ends here). The
     // extra `bgfx.frame` pumps in `captureHeadless` are readback waits, not
     // presented frames, so they are deliberately not counted (#182).
