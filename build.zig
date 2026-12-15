@@ -16,6 +16,8 @@ const emsdk_source = @import("emsdk_source.zig");
 const build_hook = @import("backend.hook.zig");
 // SDL2 link + the one-line "SDL2 not found" failure (labelle-cli#471 S2).
 const sdl2_link = @import("sdl2_link.zig");
+// Whether `LABELLE_SDL2_LIB` is honoured: Windows target + host, same arch.
+const sdl2_env = @import("sdl2_env.zig");
 // C header → Zig bindings. Zig 0.17 removed `@cImport`; translate-c is the
 // `translate_c` package now (Aro-based), driven from the build graph.
 const Translator = @import("translate_c").Translator;
@@ -166,6 +168,12 @@ fn depPathString(b: *std.Build, dep: *std.Build.Dependency, sub_path: []const u8
     const cwd = std.process.currentPathAlloc(b.graph.io, arena) catch |err|
         std.debug.panic("cannot resolve the working directory for '{s}': {t}", .{ rel, err });
     return b.pathResolve(&.{ cwd, rel });
+}
+
+/// Whether `LABELLE_SDL2_LIB` is honoured for `target`: a Windows target on
+/// a Windows host of the same CPU arch (see `sdl2_env.honoursEnv`).
+fn honorSdl2Env(target: std.Target) bool {
+    return sdl2_env.honoursEnv(sdl2_env.Platform.of(target), sdl2_env.Platform.of(builtin.target));
 }
 
 pub fn build(b: *std.Build) void {
@@ -395,11 +403,12 @@ pub fn build(b: *std.Build) void {
         // Windows: Zig has no default SDL2 search path for the MinGW
         // (`windows-gnu`) toolchain, so honor `LABELLE_SDL2_LIB` — the dir
         // holding the import lib (`libSDL2.dll.a`). `SDL2.dll` must be on PATH
-        // (or beside the exe) at runtime. Gated on the TARGET os only, so it
-        // also applies when cross-compiling to Windows from a non-Windows host.
+        // (or beside the exe) at runtime. Honoured only on a Windows host of
+        // the same CPU arch (`honorSdl2Env`); a cross-compile to Windows, to
+        // another OS or another arch, keeps Zig's default lookup.
         // When SDL2 is missing there, the build fails with one line
         // (`sdl2_link.missing_message`) instead of a linker error.
-        sdl2_link.link(b, input_mod, .{ .honor_env = target.result.os.tag == .windows });
+        sdl2_link.link(b, input_mod, .{ .honor_env = honorSdl2Env(target.result) });
     }
 
     // Shared Android gamepad source (#310 Stage 4): the per-device STATE
@@ -1281,7 +1290,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }) });
     test_step.dependOn(&b.addRunArtifact(sdl2_link_tests).step);
-    sdl2_link.addCheckStep(b, target, sdl_gp_mod != null, .{ .honor_env = target.result.os.tag == .windows });
+    const sdl2_env_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("sdl2_env.zig"),
+        .target = host_target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(sdl2_env_tests).step);
+    sdl2_link.addCheckStep(b, target, sdl_gp_mod != null, .{ .honor_env = honorSdl2Env(target.result) });
 
     // Run the gfx coordinate-math tests (#331). `gfx/state.zig` imports only
     // `types.zig` (pure), so it runs on the host independent of zbgfx — and
