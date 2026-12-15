@@ -191,18 +191,11 @@ pub const HookContext = struct {
     platform: Platform,
     ios_sdk_path: ?[]const u8,
     android_target_sdk: ?u32,
-    /// Editor-preview build (labelle-studio Play mode, wasm only): the wasm
-    /// arm keeps the `editor_*` exports alive in the emcc link. DEFAULTED so
-    /// generated build.zigs that omit the field (every non-preview build)
-    /// keep compiling; the assembler emits `.editor_preview = true` only on
-    /// an editor-preview generation (assembler ≥ 0.74.0). Mirrors
-    /// `manifest_v2.HookContext`.
-    editor_preview: bool = false,
     /// Threaded web build (labelle-web#24, wasm only): the wasm arm links with
-    /// Emscripten pthreads (`wasm_pthread_args`). DEFAULTED, like
-    /// `editor_preview`, so a generated build.zig that omits it (every
-    /// single-threaded build) keeps compiling; the assembler emits
-    /// `.wasm_threads = true` only on a threaded generation, which also gives
+    /// Emscripten pthreads (`wasm_pthread_args`). DEFAULTED so a generated
+    /// build.zig that omits it (every single-threaded build) keeps compiling;
+    /// the assembler emits `.wasm_threads = true` only on a threaded
+    /// generation, which also gives
     /// the target `atomics` + `bulk_memory` and marks every module
     /// `single_threaded = false` (emcc can't add those after compilation).
     wasm_threads: bool = false,
@@ -400,41 +393,6 @@ pub fn addCanvasResizablePreJs(b: *std.Build, emcc: *std.Build.Step.Run) void {
     emcc.addFileArg2(pre_js, .{});
 }
 
-/// Editor-preview exports (labelle-studio Play mode). `-sEXPORTED_FUNCTIONS`
-/// REPLACES emcc's default export list, so `_main` MUST be first — dropping it
-/// leaves the module without an entry point. `HEAPU8` in the runtime methods is
-/// required with ALLOW_MEMORY_GROWTH on emcc 4.x (the view is re-created after
-/// growth; without exporting it the editor's JS reads a detached buffer). Added
-/// ONLY when `editor_preview` is set: emcc hard-errors on exported symbols that
-/// don't exist ("wasm-ld: error: symbol exported via --export not found",
-/// verified on emcc 4.0.x), and the `editor_*` symbols only exist when the
-/// generated main binds `engine.editor_api` (an editor-preview generation,
-/// assembler ≥ 0.74.0 + templates/wasm.txt's `{{editor_*}}` holes).
-///
-/// Contract v1.1 appends `_editor_set_state` (the engine-side digest gains
-/// `"state"`); appended LAST so the v1.0 prefix stays stable.
-///
-/// Contract v1.2 appends `_editor_load_animation_def` (labelle-studio#24
-/// animation hot-reload; the animation analog of `_editor_load_scene`).
-/// Same append-last rule. ⚠ Because emcc hard-errors on listed symbols
-/// that don't exist, editor-preview builds on this labelle-bgfx version
-/// require a labelle-engine whose `editor_api` ships
-/// `editor_load_animation_def` (engine > 1.70.0). Non-preview builds are
-/// unaffected (the list is only added under `editor_preview`).
-///
-/// Contract v1.3 appends `_editor_reload_prefab` (labelle-studio#24
-/// prefab hot-reload: replace-or-insert the prefab registry entry so
-/// future spawns use the pushed source). Same append-last rule, same ⚠:
-/// editor-preview builds on this labelle-bgfx version require an engine
-/// whose `editor_api` ships `editor_reload_prefab` (engine > 1.71.0).
-pub const wasm_editor_exported_functions_arg =
-    "-sEXPORTED_FUNCTIONS=_main,_editor_alloc,_editor_free,_editor_pause,_editor_step," ++
-    "_editor_set_scene,_editor_load_scene,_editor_set_entity_position,_editor_pick," ++
-    "_editor_scene_digest,_editor_set_camera,_editor_release_camera,_editor_set_state," ++
-    "_editor_load_animation_def,_editor_reload_prefab";
-pub const wasm_editor_exported_runtime_methods_arg =
-    "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPU8";
-
 /// Emscripten pthreads link args, added ONLY on a threaded build
 /// (`wasm_threads`, labelle-web#24). `-pthread` links the threaded runtime
 /// (shared memory, the worker bootstrap); `PTHREAD_POOL_SIZE` pre-starts that
@@ -600,10 +558,6 @@ pub const EmLinkOptions = struct {
     /// external path, which never fetch the package, assembler#823); falling
     /// back to the dependency without one is a configure-time panic.
     emsdk: ?*std.Build.Dependency,
-    /// Editor-preview build: add the `editor_*` export args (see
-    /// `wasm_editor_exported_functions_arg`). Threaded from
-    /// `HookContext.editor_preview` by `post_wire`.
-    editor_preview: bool = false,
     /// Threaded build: add `wasm_pthread_args`. Threaded from
     /// `HookContext.wasm_threads` by `post_wire`.
     wasm_threads: bool = false,
@@ -642,7 +596,7 @@ const EmToolResolution = union(enum) {
     };
 };
 
-/// Pure decision behind `emTool`: prefer an external `EMSDK` (the studio's
+/// Pure decision behind `emTool`: prefer an external `EMSDK` (e.g. the CLI's
 /// managed emsdk, `~/.labelle/emsdk/<ver>/`, layout from cli#283) when it is set
 /// AND the tool actually exists at `<EMSDK>/upstream/emscripten/<tool>` on disk
 /// AND the emsdk is activated (`<EMSDK>/.emscripten` exists, #161) — the same
@@ -796,8 +750,8 @@ const BuildFs = struct {
     }
 };
 
-/// Path to an emscripten tool (e.g. `emcc`). Prefers an external `EMSDK` (the
-/// studio's managed emsdk — labelle-studio#25 / assembler#535 Option A) when set
+/// Path to an emscripten tool (e.g. `emcc`). Prefers an external `EMSDK` (e.g.
+/// the CLI's managed emsdk — assembler#535 Option A) when set
 /// AND present on disk; otherwise resolves inside the emsdk build dependency via
 /// a forward-slash join (NOT `b.pathJoin`) so the emsdk-relative sub-path stays
 /// portable — mirrors raylib's hook. The dep stays the default source; env is an
@@ -902,14 +856,6 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     emcc.addArg(wasm_gl_get_proc_address_arg);
     emcc.addArg(wasm_allow_memory_growth_arg);
     emcc.addArg(wasm_stack_size_arg);
-    // Editor preview (labelle-studio Play mode): keep the `editor_*` exports
-    // + the ccall/cwrap/HEAPU8 runtime methods alive so the browser editor
-    // can drive the running game. Conditional — see the arg docs above for
-    // why unconditional emission would hard-fail every non-preview link.
-    if (options.editor_preview) {
-        emcc.addArg(wasm_editor_exported_functions_arg);
-        emcc.addArg(wasm_editor_exported_runtime_methods_arg);
-    }
     // Threaded web build (labelle-web#24): link Emscripten pthreads. The
     // objects already carry atomics + bulk_memory (the assembler set the
     // target features on a threaded generation); a single-threaded link
@@ -1060,7 +1006,6 @@ pub fn post_wire(b: *std.Build, ctx: HookContext) void {
                 .lib_main = ctx.root_artifact,
                 .lib_backend = bgfx_artifact,
                 .emsdk = emsdk,
-                .editor_preview = ctx.editor_preview,
                 .wasm_threads = ctx.wasm_threads,
                 .link_opt = link_opt,
             });
@@ -1239,44 +1184,10 @@ test "wasm canvas-resizable pre-js: sets the flag labelle-web's shell reads (#13
     _ = &addCanvasResizablePreJs;
 }
 
-test "editor-preview exports: _main first (the flag REPLACES the default export list)" {
-    // Spike-proven: -sEXPORTED_FUNCTIONS replaces emcc's default exports, so a
-    // list without _main strips the entry point from the module.
-    try testing.expect(std.mem.startsWith(u8, wasm_editor_exported_functions_arg, "-sEXPORTED_FUNCTIONS=_main,"));
-}
-
-test "editor-preview exports: every editor_* contract symbol is in the list" {
-    // Contract v1.1: `_editor_set_state` joins the v1.0 set (appended last).
-    // Contract v1.2: `_editor_load_animation_def` (studio#24 animation
-    // hot-reload) joins, appended last again.
-    // Contract v1.3: `_editor_reload_prefab` (studio#24 prefab hot-reload)
-    // joins, appended last again.
-    const contract = [_][]const u8{
-        "_editor_alloc",               "_editor_free",
-        "_editor_pause",               "_editor_step",
-        "_editor_set_scene",           "_editor_load_scene",
-        "_editor_set_entity_position", "_editor_pick",
-        "_editor_scene_digest",        "_editor_set_camera",
-        "_editor_release_camera",      "_editor_set_state",
-        "_editor_load_animation_def",  "_editor_reload_prefab",
-    };
-    for (contract) |sym| {
-        try testing.expect(std.mem.indexOf(u8, wasm_editor_exported_functions_arg, sym) != null);
-    }
-    // ccall/cwrap for the JS driver; HEAPU8 required with ALLOW_MEMORY_GROWTH
-    // on emcc 4.x (view re-created after growth).
-    try testing.expectEqualStrings(
-        "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPU8",
-        wasm_editor_exported_runtime_methods_arg,
-    );
-}
-
-test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions literal still coerces" {
-    // Back-compat gate: generated build.zigs that predate the field (every
-    // non-preview build, and every build from an assembler < 0.74.0) omit
-    // `.editor_preview` — the default must be false in BOTH structs so those
-    // literals keep compiling and the exports stay off the link line (emcc
-    // errors on missing exported symbols otherwise).
+test "wasm_threads defaults OFF: a HookContext/EmLinkOptions literal without it still coerces" {
+    // Back-compat gate: generated build.zigs omit `.wasm_threads` on every
+    // single-threaded build — the default must be false in BOTH structs so
+    // those literals keep compiling.
     const ctx: HookContext = .{
         .manifest_version = HOOK_ABI_VERSION,
         .backend_dep = undefined,
@@ -1288,7 +1199,6 @@ test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions liter
         .ios_sdk_path = null,
         .android_target_sdk = null,
     };
-    try testing.expect(!ctx.editor_preview);
     try testing.expect(!ctx.wasm_threads);
     const opts: EmLinkOptions = .{
         .optimize = .debug,
@@ -1296,7 +1206,6 @@ test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions liter
         .lib_backend = undefined,
         .emsdk = undefined,
     };
-    try testing.expect(!opts.editor_preview);
     try testing.expect(!opts.wasm_threads);
 }
 
@@ -1410,7 +1319,7 @@ test "emToolPath: empty EMSDK → emsdk dependency (treated as unset)" {
 }
 
 test "emToolPath: EMSDK set + tool present on disk → managed absolute path" {
-    // Fake fs where only the managed emcc under the studio root (and its
+    // Fake fs where only the managed emcc under the EMSDK root (and its
     // activation marker) exist — mirrors the cli#283 layout
     // `<EMSDK>/upstream/emscripten/emcc` + `<EMSDK>/.emscripten`.
     const Fs = struct {

@@ -12,7 +12,7 @@
     // `extra_modules` with a non-default `root_alias`:
     //   - DESKTOP: `loop_style = .loop` (the generated main drives
     //     `while (!window.shouldQuit())`). The fully-DECLARATIVE generic desktop path
-    //     (design §7 golden cell, NOT the sokol byte anchor). HOOKLESS on desktop:
+    //     (design §7 golden cell). HOOKLESS on desktop:
     //     the enum `link_bgfx` links the `bgfx` + `glfw` artifacts, no per-OS
     //     frameworks — pure declarative graph data. `.target = .native`.
     //   - ANDROID: `loop_style = .callback` (the NativeActivity runtime owns the
@@ -49,7 +49,7 @@
     .id = "labelle.bgfx",
 
     // Carried forward UNCHANGED from the v1 manifest — what bgfx ACTUALLY supports
-    // (verified against its src/, not copied from sokol): an Android build, GPU
+    // (verified against its src/): an Android build, GPU
     // surface loss/restore, ASTC compressed-texture upload, screenshots, gamepad
     // polling, and the in-backend imgui adapter. A non-empty set opts into
     // resolve-time capability enforcement (design §3 review-correction #8); v2 must
@@ -63,7 +63,7 @@
         .raw_gui_adapter,
         // WASM/Emscripten/WebGL2 (bgfx-wasm epic labelle-bgfx#8, shipped in
         // 0.4.x, browser-verified). The web PlatformEntry + template + emcc hook
-        // arm mirror the proven sokol/raylib wasm pattern and build end-to-end: a
+        // arm mirror the proven raylib wasm pattern and build end-to-end: a
         // full labelle game builds+runs on bgfx/WebGL2 via the assembler's
         // v2-manifest path (see `.platforms.wasm` + backend.hook.zig / build.zig
         // `buildWasm`).
@@ -103,8 +103,8 @@
         .{ .name = "window", .source = "src/window.zig" },
     },
 
-    // BASE dep_options: `gui_enabled` (bgfx's spelling of the imgui-only predicate —
-    // sokol spells the same thing `with_imgui`) is forwarded on BOTH desktop AND
+    // BASE dep_options: `gui_enabled` (bgfx's spelling of the imgui-only
+    // predicate) is forwarded on BOTH desktop AND
     // android (enum `backend_bgfx` + `backend_bgfx_android`), so it belongs in the
     // base. `gamepad_*` is desktop-only (the shared SDL desktop gamepad source —
     // android uses android_gamepad), so it is a desktop-only per-platform append,
@@ -168,8 +168,7 @@
             .link_libc = true,
             // Only the `bgfx` renderer archive on Android — no glfw (zglfw is
             // desktop-only, #303). The bgfx C++ TUs are NDK-sysroot-wired by the
-            // backend's own build.zig, so the artifact needs no `.pic` here (contrast
-            // sokol_clib, whose include paths the hook wires) — enum
+            // backend's own build.zig, so the artifact needs no `.pic` here — enum
             // `android_link_bgfx` links it without touching its module.
             .artifacts = .{.{ .name = "bgfx" }},
             // The NativeActivity shell module (enum `backend_bgfx_android`): pulled as
