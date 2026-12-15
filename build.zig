@@ -5,8 +5,7 @@ const builtin = @import("builtin");
 // the native_app_glue locator (`nativeAppGlueDir`). This is the reason the
 // `labelle_android` dependency is EAGER (`b.dependency`, never
 // `lazyDependency`): a `build.zig`-level `@import` of a dependency's build
-// script resolves on every build, desktop and wasm included — the same
-// mechanism `labelle-sokol/build.zig` uses for sokol's `emLinkStep`.
+// script resolves on every build, desktop and wasm included.
 const labelle_android = @import("labelle_android");
 // Which emsdk a wasm build uses (external EMSDK vs the emsdk package, #159).
 const emsdk_source = @import("emsdk_source.zig");
@@ -106,7 +105,7 @@ fn addMiniaudioBindings(
 /// True when `t` is a native desktop OS (matches the shared sdl_gamepad source's
 /// comptime `is_desktop`): only there are the SDL `extern`s referenced and SDL
 /// must be linked. Android/iOS/wasm are excluded. Mirrors `targetIsDesktop` in
-/// the raylib/sokol backend build.zig.
+/// the raylib backend build.zig.
 fn targetIsDesktop(t: std.Target) bool {
     if (t.abi == .android or t.abi == .androideabi) return false;
     if (t.cpu.arch.isWasm()) return false;
@@ -119,7 +118,7 @@ fn targetIsDesktop(t: std.Target) bool {
 /// macOS Homebrew SDL2 library path for a NATIVE macOS host build (Zig does
 /// not search Homebrew by default). Returns null when cross-compiling or on
 /// Linux/Windows (system search resolves SDL2). No include path is needed —
-/// sdl_gamepad uses `extern fn`. Mirrors raylib/sokol's `sdlLibPath`.
+/// sdl_gamepad uses `extern fn`. Mirrors raylib's `sdlLibPath`.
 fn sdlLibPath(b: *std.Build, target_os: std.Target.Os.Tag, host_os: std.Target.Os.Tag) ?[]const u8 {
     if (target_os != .macos or host_os != .macos) return null;
     if (dirExists(b, "/opt/homebrew/lib")) return "/opt/homebrew/lib";
@@ -199,7 +198,7 @@ pub fn build(b: *std.Build) void {
         return;
     }
 
-    // Desktop gamepad source toggle (core#28 slice 5), mirroring raylib/sokol.
+    // Desktop gamepad source toggle (core#28 slice 5), mirroring raylib.
     // When true (default, `.gamepad = .auto`), the shared windowless-SDL desktop
     // gamepad source is wired into `input` and SDL2 is linked on desktop, so the
     // input getters route through SDL's HIDAPI drivers (which decode Switch-mode
@@ -250,9 +249,8 @@ pub fn build(b: *std.Build) void {
     // Zig's bundled libc++ `stdlib.h` pulls in `ldiv_t`/`lldiv` from the
     // *system* C `stdlib.h`, which lives in the Android NDK sysroot — not
     // in Zig's tree. Without these include paths bx/bgfx/bimg fail to
-    // compile for Android (`unknown type name 'ldiv_t'`). Mirror the
-    // sokol-Android plumbing in `src/templates/build_zig.txt`. Gated on
-    // the Android ABI so desktop/cross builds are untouched.
+    // compile for Android (`unknown type name 'ldiv_t'`). Gated on the
+    // Android ABI so desktop/cross builds are untouched.
     //
     // The same `usr/include` path also exposes `android/native_window.h`
     // (for `ANativeWindow`) — phase 3 will compile the NativeActivity
@@ -320,24 +318,23 @@ pub fn build(b: *std.Build) void {
     // bgfx/bx/bimg C++ compile above. Apply the SAME `addAndroidSysroot`
     // helper. This MUST run BEFORE `addCSourceFile` so the include paths
     // are attached when the consuming Compile step collects translation
-    // units (mirrors the ordering in the sokol backend's build.zig). On
-    // desktop the system libc headers resolve without extra wiring.
-    // (bgfx is desktop + Android only — no wasm/emsdk path, unlike sokol.)
+    // units. On desktop the system libc headers resolve without extra
+    // wiring. (The wasm build wires its emsdk sysroot in `buildWasm`.)
     if (ndk != null) _ = labelle_android.addAndroidSysroot(b, gfx_mod, target);
 
     // stb_image implementation TU — defines STB_IMAGE_IMPLEMENTATION +
     // STBI_NO_STDIO and includes stb_image.h. This is what gives the bgfx
-    // backend PNG decoding at parity with the sokol/raylib backends.
+    // backend PNG decoding at parity with the raylib backend.
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = &.{} });
     // stb_truetype implementation TU — the TTF/OTF baker behind
     // `gfx/font.zig`'s `decodeFont`. Same shape as stb_image above: a
     // single-header C lib with its implementation macro in a dedicated
     // `_impl.c`, while `stb_shim.h` pulls the declarations into the
-    // `stb_c` bindings. Mirrors the sokol backend's wiring.
+    // `stb_c` bindings.
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_truetype_impl.c"), .flags = &.{} });
 
     // Shared windowless-SDL desktop gamepad source (core#28). One copy lives
-    // in `backends/sdl_gamepad/`; the raylib, sokol AND bgfx desktop backends
+    // in `backends/sdl_gamepad/`; the raylib AND bgfx desktop backends
     // route their gamepad state/hotplug through it so the Switch/8BitDo raw-HID
     // handshake GLFW can't decode is handled once. Imported under the
     // `sdl_gamepad` key by `input.zig`. We unify labelle-core onto it (it
@@ -348,7 +345,7 @@ pub fn build(b: *std.Build) void {
     // non-desktop target (Android/iOS/wasm), the sub-package is not resolved as
     // a dependency, so nothing pulls SDL into the graph and we don't require
     // `labelle_sdl_gamepad` to be staged where it's never used. (Unlike
-    // raylib/sokol, bgfx routes Linux desktop through SDL too — it has no
+    // raylib, bgfx routes Linux desktop through SDL too — it has no
     // labelle-core udev/evdev route wired into `input`; the GLFW path is the
     // only non-SDL fallback, used on `.gamepad = .none`.)
     const sdl_gp_mod: ?*std.Build.Module = if (gamepad_enabled and !is_android and targetIsDesktop(target.result)) blk: {
@@ -394,7 +391,7 @@ pub fn build(b: *std.Build) void {
     // gates every SDL `extern` behind a comptime desktop check, so
     // Android/iOS/wasm builds reference no SDL symbols and pull no SDL. No
     // `@cImport`/include path is needed (the source uses `extern fn`); only the
-    // link + (on macOS Homebrew) the library path matters. Mirrors raylib/sokol.
+    // link + (on macOS Homebrew) the library path matters. Mirrors raylib.
     if (sdl_gp_mod != null) {
         input_mod.link_libc = true;
         if (sdlLibPath(b, target.result.os.tag, builtin.target.os.tag)) |p| {
@@ -413,8 +410,8 @@ pub fn build(b: *std.Build) void {
 
     // Shared Android gamepad source (#310 Stage 4): the per-device STATE
     // machine (`android_gamepad_state.zig`, #250) and the InputManager JNI
-    // DETECTION glue (`android_gamepad_jni.c`, #248), shared with the sokol
-    // backend via the `../android_gamepad` sub-package. `input.zig` imports the
+    // DETECTION glue (`android_gamepad_jni.c`, #248), from the shared
+    // `../android_gamepad` sub-package. `input.zig` imports the
     // state module under `android_gamepad` (mapping + quirk + per-device button/
     // axis state) on every target — its Android-only `extern`/`@export` symbols
     // are gated internally, so off Android nothing is referenced. On Android we
@@ -1569,8 +1566,8 @@ pub fn build(b: *std.Build) void {
     }
 
     // ── Android app-shell module (NativeActivity glue) ──────────────
-    // Phase 3 (#302): the hand-rolled NativeActivity entry that sokol
-    // hides inside sokol_app. Built ONLY for Android — it's the runtime
+    // Phase 3 (#302): the hand-rolled NativeActivity entry (bgfx has no
+    // app shell of its own). Built ONLY for Android — it's the runtime
     // glue that drives the ANativeWindow surface (phases 1–2 plumbed) and
     // feeds touch into `input`. It compiles the NDK's
     // `android_native_app_glue.c` (which provides the app thread + looper
@@ -1692,11 +1689,10 @@ pub fn build(b: *std.Build) void {
 /// WASM (Emscripten / WebGL2) build — SHIPPED + browser-verified (bgfx-wasm
 /// epic labelle-bgfx#8, released in 0.4.x).
 ///
-/// Mirrors the PROVEN sokol/raylib wasm pattern:
+/// Mirrors the PROVEN raylib wasm pattern:
 ///   * emsdk sysroot plumbed into the C compile so `stb_image_impl.c` finds
 ///     `<stdlib.h>`/`<stdio.h>` — Zig ships no libc headers for
-///     wasm32-emscripten; they live in emsdk's sysroot (mirrors labelle-sokol's
-///     build.zig). Taken from a valid `EMSDK` when one is set, else from the
+///     wasm32-emscripten; they live in emsdk's sysroot. Taken from a valid `EMSDK` when one is set, else from the
 ///     `emsdk` Zig package (#159, emsdk_source.zig); override with
 ///     `-Demsdk_sysroot`.
 ///   * no zglfw and no sdl_gamepad (both desktop-only), matching the is_android
@@ -1870,9 +1866,8 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     // ── Gfx backend module ──────────────────────────────────────────
     // `link_libc = true` for stb_image (malloc/free/memcpy) + gfx/texture.zig's
     // libc file loader. The emscripten sysroot MUST be attached BEFORE
-    // `addCSourceFile` so the C TU finds <stdlib.h>/<stdio.h> (mirrors the sokol
-    // backend's ordering — setting it after made emcc bail with 'stdio.h' not
-    // found).
+    // `addCSourceFile` so the C TU finds <stdlib.h>/<stdio.h> (setting it
+    // after made emcc bail with 'stdio.h' not found).
     const gfx_mod = b.addModule("gfx", .{
         .root_source_file = b.path("src/gfx.zig"),
         .target = target,
@@ -2076,7 +2071,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     // into bgfx as `other_step` link objects. `addArtifactArg(bgfx)` alone only
     // hands emcc `libbgfx.a`, leaving bx/bimg's symbols undefined at link. Walk
     // bgfx's transitive compile dependencies and hand emcc every static lib
-    // (bgfx + bx + bimg), mirroring the sokol backend's emLinkStep. The set
+    // (bgfx + bx + bimg). The set
     // includes bgfx itself, so we don't add it separately.
     for (bgfx_artifact.getCompileDependencies(false)) |dep| {
         if (dep.kind == .lib) emcc.addArtifactArg2(dep, .{});
@@ -2206,9 +2201,8 @@ fn wireMiniaudio(b: *std.Build, mod: *std.Build.Module, target: std.Build.Resolv
 // (ported to Zig 0.17's lazy paths) so the wasm build can populate + activate the
 // emsdk sysroot from the `emsdk` PACKAGE without a pre-installed local
 // emscripten. Mirrors the labelle-imgui bgfx bridge (`bridges/bgfx/build.zig`).
-// Kept compatible with the sokol implementation (same `.emscripten`
-// marker-file gate) so it shares the emsdk package cache without stepping on
-// other backends/bridges.
+// Uses the same `.emscripten` marker-file gate as the other backends/bridges,
+// so it shares the emsdk package cache without stepping on them.
 
 fn createEmsdkStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.Run {
     // The script is a LazyPath argument, resolved at make time (Zig 0.17 has
