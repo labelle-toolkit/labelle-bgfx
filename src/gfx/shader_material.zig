@@ -4,6 +4,7 @@ const heap = @import("heap.zig");
 const core = @import("labelle-core");
 const sm = core.shader_material;
 const bgfx = @import("zbgfx").bgfx;
+const program_status = @import("zbgfx").program_status;
 const embedded = @import("../shaders.zig");
 const texture = @import("texture.zig");
 const binary = @import("shader_binary.zig");
@@ -74,14 +75,44 @@ pub fn destroy(id: sm.Id) void {
     registry.destroy(id);
 }
 
-/// Resolve everything before touching draw state. Missing textures and stale
-/// instances select the caller's ordinary-sprite fallback.
+/// Resolve everything before touching draw state. Missing textures, stale
+/// instances and programs the GPU rejected select the caller's ordinary-sprite
+/// fallback.
 pub fn resolve(id: sm.Id) ?*Registry.Instance {
     if (!context_active) return null;
     const instance = registry.get(id) catch return null;
+    if (programFailed(instance)) return null;
     for (instance.textures[0..instance.texture_count]) |t| if (!registry.driver.validTexture(t.id)) return null;
     return instance;
 }
+
+/// Serial of the last failed program warned about, per bgfx program handle
+/// (bgfx allows 512 programs). The store's serial is never reused, so a
+/// recycled handle that fails again warns again.
+var warned_serial: [512]u32 = @splat(0);
+
+/// Whether the GPU rejected this material's program (labelle-bgfx#171). On
+/// GL/GLES bgfx compiles and links on the render thread, after `create` has
+/// returned a handle, so a game shader that fails to compile there is only
+/// known a frame or two later. The zbgfx fork reports it here instead of
+/// aborting through `Fatal.InvalidShader` (`bgfx_callback.install` opts in).
+/// Until then the status reads `.pending` and the material draws as usual (a
+/// failed program draws nothing in those frames). Other renderers always
+/// report `.ok`.
+fn programFailed(instance: *const Registry.Instance) bool {
+    const program = instance.program;
+    if (program_status.get(.{ .idx = program.handle }) != .failed) return false;
+    if (program.handle < warned_serial.len and warned_serial[program.handle] != program.serial) {
+        warned_serial[program.handle] = program.serial;
+        const label = instance.labelSlice();
+        std.log.warn("material '{s}': the {s} shader failed to compile or link on the GPU; drawing it as a plain sprite (a Debug build with LABELLE_BGFX_TRACE=1 prints the compiler log)", .{
+            if (label.len != 0) label else "<unlabelled>",
+            @tagName(bgfx.getRendererType()),
+        });
+    }
+    return true;
+}
+
 pub fn bind(instance: *const Registry.Instance, sprite: bgfx.TextureHandle, rect: [4]f32) void {
     bgfx.setUniform(.{ .idx = instance.rect }, &rect, 1);
     bgfx.setTexture(0, .{ .idx = instance.sprite }, sprite, std.math.maxInt(u32));

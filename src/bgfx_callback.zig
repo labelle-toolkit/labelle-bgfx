@@ -498,6 +498,12 @@ pub fn install(init: *bgfx.Init) void {
     // Same reasoning: the cache directory is set here, before bgfx's threads
     // exist, and only read by the callbacks after.
     shader_cache.configureForPlatform();
+    // A game material whose GLSL/ESSL fails to compile on the GPU is no longer
+    // a `Fatal.InvalidShader` abort (labelle-bgfx#171): the zbgfx fork traces
+    // the compiler log (see `traceVargs`) and reports the program as failed,
+    // and `shader_material.resolve` draws that material as a plain sprite. Set
+    // here because every init path calls `install` just before `bgfx.init`.
+    zbgfx.program_status.setNonFatalGlShaderErrors(true);
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────

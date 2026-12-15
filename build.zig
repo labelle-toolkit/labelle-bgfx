@@ -665,6 +665,7 @@ pub fn build(b: *std.Build) void {
     shader_probe.root_module.addImport("gfx", gfx_mod);
     shader_probe.root_module.addImport("window", window_mod);
     shader_probe.root_module.addImport("labelle-core", core_mod);
+    shader_probe.root_module.addImport("zbgfx", zbgfx_mod);
     shader_probe.root_module.linkLibrary(bgfx_artifact);
     if (glfw_artifact) |a| shader_probe.root_module.linkLibrary(a);
     if (target.result.os.tag == .windows) {

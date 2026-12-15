@@ -857,6 +857,18 @@ jobs:
         run: vulkaninfo --summary 2>/dev/null | grep -iE 'deviceName|driverName|apiVersion' || true
       - name: Cursor controls with a real GLFW window
         run: LABELLE_TEST_CURSOR_WINDOW=1 xvfb-run -a zig build test cursor-example-build --summary all
+      # A game material whose GLSL fails to compile must draw as a plain sprite,
+      # not abort with Fatal InvalidShader (#171). Only GL compiles on the render
+      # thread like this, and GL has no surfaceless path, so it runs in an
+      # invisible window under Xvfb on Mesa's software GL.
+      - name: Broken GLSL material degrades to a plain sprite (#171)
+        run: |
+          set +e
+          set -uo pipefail
+          out=$(LABELLE_BGFX_RENDERER=opengl xvfb-run -a zig build shader-material-probe 2>&1); rc=$?
+          echo "$out"
+          if [ "$rc" -ne 0 ]; then echo "FAIL: shader-material-probe (GL) exited non-zero ($rc)"; exit 1; fi
+          grep -q 'SHADER_MATERIAL_GL_FALLBACK_OK' <<< "$out" || { echo "FAIL: GL probe did not report OK"; exit 1; }
       - name: Run surfaceless probes with NO display server
         env:
           # Prove it's truly display-less: no X/Wayland available to fall back on.

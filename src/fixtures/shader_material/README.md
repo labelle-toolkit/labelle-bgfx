@@ -16,3 +16,20 @@ Regenerate using the corresponding `src/shaders/fs_flash.sc` and `fs_palette.sc`
 sources, `src/shaders/varying.def.sc`, and the pinned zbgfx shaderc. Profiles are
 `linux/330` (glsl — was `120` until the bgfx API 161 bump, labelle-bgfx#119), `android/300_es` (essl), `linux/spirv` (spv), and `osx/metal` (mtl).
 Use the command documented in the root README's shader regeneration section.
+
+## Broken GL fixtures (labelle-bgfx#171)
+
+`fs_broken_glsl.bin` and `fs_broken_essl.bin` are `fs_flash_glsl.bin` and
+`fs_flash_essl.bin` with the 18 bytes `vec4 _23 = texture` replaced by
+`sabotaged_by_test;`. The replacement has the same length, so the container's
+size field and reflection stay valid and only the GL compile fails. Rebuild
+them the same way after the flash fixtures change:
+
+```sh
+python3 -c "
+for v in ('glsl', 'essl'):
+    b = open(f'fs_flash_{v}.bin', 'rb').read()
+    assert b.count(b'vec4 _23 = texture') == 1
+    open(f'fs_broken_{v}.bin', 'wb').write(b.replace(b'vec4 _23 = texture', b'sabotaged_by_test;'))
+"
+```

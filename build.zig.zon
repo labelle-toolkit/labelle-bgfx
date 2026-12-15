@@ -59,13 +59,14 @@
         // at init, #188 Vulkan pre-rotation + upright readback, and bx's
         // posix_spawn addchdir call gated to Android API 34+. Upstream
         // already carries the ASTC table, the bx/bimg fixes and Zig 0.17.
-        // TEMPORARY: this pins the unmerged branch head. It must move to a
-        // merged/tagged fork commit before this lands.
         // labelle-imgui's `bridges/bgfx` must pin the SAME url + hash (its
         // `tools/check_pins.py` enforces it).
+        //
+        // labelle-bgfx#171 (epic #240): + labelle-toolkit/zbgfx#15 (opt-in non-fatal
+        // GL compile errors and bgfx::getProgramStatus), merged to fork main as cfa11dd.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/45b39ee1892103bc52a0fc80f27dbcbba8b54ccc.tar.gz",
-            .hash = "zbgfx-0.31.0-Sm4IxJ7cNAcFRbwzfZnbgiw1uNeRSKq8qy6xvWkqtc_m",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/cfa11dd49f37c9e36795204967a1a07acaf9cde6.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxOYiNQcDzobSZkNMNRgkT4pdjlp51x3Hf53_oZeP",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
