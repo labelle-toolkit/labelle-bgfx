@@ -526,25 +526,36 @@ pub fn emccOptArg(optimize: std.lang.Optimize, link_opt: WasmLinkOpt) []const u8
     };
 }
 
+/// Debug-only emcc link arg (labelle-bgfx#267). zbgfx builds bx with
+/// `BX_CONFIG_DEBUG=1` in Debug, which turns on `BX_CONFIG_MEMORY_TRACKING`:
+/// every bx/bgfx allocation (first one in `bgfx::init`) records a call stack
+/// through `bx::getCallStackFast` → `__builtin_return_address`. On emscripten
+/// that needs the offset converter, else the page aborts with
+/// "Cannot use convertFrameToPC ... without -sUSE_OFFSET_CONVERTER".
+/// Release builds compile bx with `BX_CONFIG_DEBUG=0` and do not need it.
+pub const wasm_debug_offset_converter_arg = "-sUSE_OFFSET_CONVERTER=1";
+
 /// The optimization + safety args `emLinkStep` passes, in link-line order.
-/// Debug: `<-O> -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=1`. Otherwise:
+/// Debug: `<-O> -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=1 -sUSE_OFFSET_CONVERTER=1`
+/// (the last for bx's Debug memory tracking, #267). Otherwise:
 /// `-sASSERTIONS=<1 for ReleaseSafe, else 0> <-O>`. Emscripten DEFAULTS
 /// assertions off in optimized (-O1+) builds, so keeping them for ReleaseSafe
 /// (a safety build) requires `-sASSERTIONS=1` EXPLICITLY; ReleaseFast/
 /// ReleaseSmall disable them. With `link_opt == .default` the args (and their
 /// order) are exactly the pre-#208 ones, so a production link line, and the
-/// zig cache key of its emcc step, is unchanged.
+/// zig cache key of its emcc step, is unchanged (Debug also gained the offset
+/// converter in #267).
 pub fn emccOptimizeArgs(optimize: std.lang.Optimize, link_opt: WasmLinkOpt) EmccOptimizeArgs {
     const o = emccOptArg(optimize, link_opt);
     return switch (optimize) {
-        .debug => .{ .buf = .{ o, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" }, .len = 3 },
-        .safe => .{ .buf = .{ "-sASSERTIONS=1", o, "" }, .len = 2 },
-        .fast, .small => .{ .buf = .{ "-sASSERTIONS=0", o, "" }, .len = 2 },
+        .debug => .{ .buf = .{ o, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", wasm_debug_offset_converter_arg }, .len = 4 },
+        .safe => .{ .buf = .{ "-sASSERTIONS=1", o, "", "" }, .len = 2 },
+        .fast, .small => .{ .buf = .{ "-sASSERTIONS=0", o, "", "" }, .len = 2 },
     };
 }
 
 pub const EmccOptimizeArgs = struct {
-    buf: [3][]const u8,
+    buf: [4][]const u8,
     len: usize,
     pub fn slice(self: *const EmccOptimizeArgs) []const []const u8 {
         return self.buf[0..self.len];
@@ -1280,7 +1291,7 @@ test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions liter
 test "wasm link opt: default keeps the pre-#208 production link args, in order" {
     const Case = struct { mode: std.lang.Optimize, want: []const []const u8 };
     const cases = [_]Case{
-        .{ .mode = .debug, .want = &.{ "-Og", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" } },
+        .{ .mode = .debug, .want = &.{ "-Og", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sUSE_OFFSET_CONVERTER=1" } },
         .{ .mode = .safe, .want = &.{ "-sASSERTIONS=1", "-O3" } },
         .{ .mode = .fast, .want = &.{ "-sASSERTIONS=0", "-O3" } },
         .{ .mode = .small, .want = &.{ "-sASSERTIONS=0", "-Oz" } },
@@ -1291,13 +1302,30 @@ test "wasm link opt: default keeps the pre-#208 production link args, in order" 
     }
 }
 
+test "wasm debug link enables the offset converter only in Debug (#267)" {
+    // bx's Debug memory tracking calls __builtin_return_address, which aborts
+    // at runtime on emscripten without -sUSE_OFFSET_CONVERTER.
+    try testing.expectEqualStrings("-sUSE_OFFSET_CONVERTER=1", wasm_debug_offset_converter_arg);
+    const has = struct {
+        fn f(args: []const []const u8) bool {
+            for (args) |a| if (std.mem.eql(u8, a, wasm_debug_offset_converter_arg)) return true;
+            return false;
+        }
+    }.f;
+    try testing.expect(has(emccOptimizeArgs(.debug, .default).slice()));
+    try testing.expect(has(emccOptimizeArgs(.debug, .O1).slice()));
+    try testing.expect(!has(emccOptimizeArgs(.safe, .default).slice()));
+    try testing.expect(!has(emccOptimizeArgs(.fast, .default).slice()));
+    try testing.expect(!has(emccOptimizeArgs(.small, .default).slice()));
+}
+
 test "wasm link opt: an explicit level changes only -O; safety flags follow the Zig mode" {
     // ReleaseSafe at O1 keeps assertions (the CI/preview profile).
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=1", "-O1" }), emccOptimizeArgs(.safe, .O1).slice());
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O1" }), emccOptimizeArgs(.fast, .O1).slice());
     // An explicit O3 on ReleaseSmall overrides the -Oz mapping.
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O3" }), emccOptimizeArgs(.small, .O3).slice());
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-O1", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" }), emccOptimizeArgs(.debug, .O1).slice());
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-O1", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sUSE_OFFSET_CONVERTER=1" }), emccOptimizeArgs(.debug, .O1).slice());
     inline for (@typeInfo(WasmLinkOpt).@"enum".field_names) |name| {
         const lvl = @field(WasmLinkOpt, name);
         if (lvl != .default) try testing.expectEqualStrings("-" ++ name, emccOptArg(.safe, lvl));

@@ -2038,7 +2038,8 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     if (emsdk_setup) |setup| emcc.step.dependOn(&setup.step);
     const opt_flag = build_hook.emccOptArg(optimize, link_opt);
     if (optimize == .debug) {
-        emcc.addArgs(&.{ opt_flag, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sASSERTIONS=1" });
+        // bx's Debug memory tracking takes return addresses (#267).
+        emcc.addArgs(&.{ opt_flag, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sASSERTIONS=1", build_hook.wasm_debug_offset_converter_arg });
     } else if (optimize == .safe) {
         emcc.addArgs(&.{ opt_flag, "-sASSERTIONS=1" });
     } else {
