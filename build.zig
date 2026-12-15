@@ -1134,6 +1134,22 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(gui_pointer_tests).step);
 
+    // ── Unit tests for the Android touch feed (#145) ──
+    // `src/android_touch.zig` is pure Zig: which motion actions reach the
+    // touch state (hover does not) and which finger is the primary pointer
+    // (by id). android_input_event.zig only builds for Android, so test the
+    // logic as its own root on the host.
+    const android_touch_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/android_touch.zig"),
+            .target = host_target,
+            .optimize = optimize,
+        }),
+    });
+    const android_touch_run = b.addRunArtifact(android_touch_tests);
+    test_step.dependOn(&android_touch_run.step);
+    b.step("test-android-touch", "Test the Android touch feed: hover ignored, primary pointer by id (#145)").dependOn(&android_touch_run.step);
+
     // ── Unit tests for the desktop pointer and button events (labelle-engine#938) ──
     // `src/desktop_pointer.zig` is pure Zig: which position is in effect (the
     // OS pointer, or one sent to the window as an event) and a frame's button
@@ -1197,9 +1213,10 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&shader_cache_run.step);
     b.step("test-shader-cache", "Run the persistent shader cache tests").dependOn(&shader_cache_run.step);
 
-    // Per-material draw/pixel diagnostics and their device knobs (#217).
+    // Per-material draw/pixel diagnostics, GPU stats for `--profile`, and
+    // their device knobs (#217).
     const material_diag_step = b.step("test-material-diagnostics", "Run the material diagnostics tests");
-    inline for (.{ "src/gfx/material_diagnostics.zig", "src/gfx/device_knobs.zig" }) |path| {
+    inline for (.{ "src/gfx/material_diagnostics.zig", "src/gfx/device_knobs.zig", "src/gfx/gpu_stats.zig" }) |path| {
         const t = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(path),
@@ -2002,6 +2019,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     const emcc = std.Build.Step.Run.create(b, "emcc");
     emcc.addFileArg2(emcc_exe, .{});
     build_hook.pinEmConfig(emcc, em_config);
+    build_hook.quietEmccStderr(emcc);
     if (emsdk_setup) |setup| emcc.step.dependOn(&setup.step);
     const opt_flag = build_hook.emccOptArg(optimize, link_opt);
     if (optimize == .debug) {
@@ -2038,6 +2056,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
         .source_dir = html.dirname(),
         .install_dir = .prefix,
         .install_subdir = "web",
+        .exclude_extensions = &.{build_hook.emcc_stderr_basename},
     });
     const install_demo_music = b.addInstallFile(b.path("example/assets/music/demo.mp3"), "web/assets/music/demo.mp3");
     install_web.step.dependOn(&install_demo_music.step);
