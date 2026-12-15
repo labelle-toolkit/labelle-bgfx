@@ -587,6 +587,9 @@ jobs:
           # GNU (single space) and BSD (double) od.
           head -c 4 zig-out/web/wasm_demo.wasm | od -An -tx1 | tr -s ' ' | grep -q '00 61 73 6d' \
             || { echo "FAIL: wasm_demo.wasm has no wasm magic"; exit 1; }
+          # #130: the canvas-resizable --pre-js reached the emitted module.
+          grep -q "labelleCanvasResizable" zig-out/web/wasm_demo.js \
+            || { echo "FAIL: wasm_demo.js lacks the labelleCanvasResizable pre-js"; exit 1; }
       # labelle-bgfx#163: the hook's emcc link (`backend.hook.zig` emLinkStep,
       # the code a generated game runs) must activate the emsdk DEPENDENCY
       # when it falls back to it and it is installed but not activated. The
@@ -614,6 +617,9 @@ jobs:
           [ -f "$pkg/.emscripten" ] || { echo "FAIL: $pkg.emscripten was not recreated"; exit 1; }
           head -c 4 zig-out/web/wasm_demo_hook.wasm | od -An -tx1 | tr -s ' ' | grep -q '00 61 73 6d' \
             || { echo "FAIL: wasm_demo_hook.wasm has no wasm magic"; exit 1; }
+          # #130: the hook's emLinkStep adds the canvas-resizable --pre-js.
+          grep -q "labelleCanvasResizable" zig-out/web/wasm_demo_hook.js \
+            || { echo "FAIL: wasm_demo_hook.js lacks the labelleCanvasResizable pre-js"; exit 1; }
       - name: Hook link on an activated dependency adds no activate step (#163)
         env:
           EMSDK: ''
