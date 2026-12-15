@@ -643,11 +643,13 @@ jobs:
       # __builtin_return_address, which needs -sUSE_OFFSET_CONVERTER) and CI
       # stayed green. Load both pages in headless Chromium (WebGL2 through
       # SwiftShader) and fail on any page error or emscripten abort. Playwright
-      # goes to a temp prefix so the repo gets no package.json.
+      # goes to a temp prefix so the repo gets no package.json. ubuntu-latest
+      # is 26.04: Playwright 1.58.x has no browser build or deps list for it,
+      # 1.66.0 has both.
       - name: Install headless Chromium (Playwright)
         run: |
           set -euo pipefail
-          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.58.2
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.66.0
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps --only-shell chromium
       - name: Load the wasm example pages headlessly (#267)
         env:
