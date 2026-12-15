@@ -199,6 +199,8 @@
         "emsdk_source.zig",
         // Imported by build.zig: SDL2 link + missing-SDL2 message (cli#471 S2).
         "sdl2_link.zig",
+        // Imported by build.zig: when LABELLE_SDL2_LIB is honoured.
+        "sdl2_env.zig",
         "build_fragments",
         "templates",
         // Build inputs:
