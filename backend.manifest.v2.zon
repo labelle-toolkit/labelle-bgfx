@@ -171,7 +171,7 @@
             // backend's own build.zig, so the artifact needs no `.pic` here (contrast
             // sokol_clib, whose include paths the hook wires) — enum
             // `android_link_bgfx` links it without touching its module.
-            .artifacts = .{ .{ .name = "bgfx" } },
+            .artifacts = .{.{ .name = "bgfx" }},
             // The NativeActivity shell module (enum `backend_bgfx_android`): pulled as
             // `backend_dep.module("android_app")` and published to the generated root
             // under the alias `backend_app` (enum `android_exe_app_import`), which the
@@ -224,7 +224,7 @@
             // The wasm/WebGL `bgfx` archive (compiled for wasm32-emscripten by
             // the apotema/zbgfx fork). Only `bgfx` (no glfw — zglfw is
             // desktop-only, like android).
-            .artifacts = .{ .{ .name = "bgfx" } },
+            .artifacts = .{.{ .name = "bgfx" }},
             // Empty per-platform list → inherits the base `gui_enabled` UNCHANGED
             // (merge contract), matching android + raylib-wasm.
             .dep_options = .{},
@@ -235,7 +235,7 @@
             // assembler to declare it lazy, so a build with a valid EMSDK never
             // fetches it (assembler#823). Assemblers before #823 ignore the
             // field and declare it eagerly, which the hook also handles.
-            .root_build_deps = .{ .{ .name = "emsdk", .resolution = .builtin, .lazy = true } },
+            .root_build_deps = .{.{ .name = "emsdk", .resolution = .builtin, .lazy = true }},
             .package = .{ .web = .{ .shell = null } },
         },
         // No ios — bgfx ships no iOS template (mobile is Android-only).

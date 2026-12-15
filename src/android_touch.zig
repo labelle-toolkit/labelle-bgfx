@@ -10,6 +10,11 @@
 //!   reach the touch feed. A mouse or stylus also reports HOVER_ENTER/MOVE/
 //!   EXIT, SCROLL and BUTTON_PRESS/RELEASE; no UP or CANCEL ever follows a
 //!   hover, so feeding it left a phantom touch behind.
+//! * HOVER_ENTER/MOVE still move the pointer (#249): a mouse or stylus over
+//!   the window (Chromebook, desktop mode, emulator) reports its position in
+//!   `Update.hover`, which the shell stores as a position only, with no touch
+//!   and no button. HOVER_EXIT sets `Update.hover_exit`. While a finger is
+//!   down the touch owns the pointer and hover is ignored.
 //! * The primary pointer is tracked by pointer ID, not by index 0. Indices
 //!   shift as fingers come and go; the ID stays with its finger. When the
 //!   primary lifts while another finger stays down (POINTER_UP), the first
@@ -54,6 +59,13 @@ pub const Update = struct {
     /// False for actions that are not touch (hover, scroll, mouse buttons,
     /// outside): the touch feed must not change at all.
     is_touch: bool = false,
+    /// A mouse or stylus hovering at this position (HOVER_ENTER/MOVE with no
+    /// finger down): move the pointer only (`input.setHoverPointer`). Never
+    /// set together with `is_touch`.
+    hover: ?Pointer = null,
+    /// The hovering mouse or stylus left the window (HOVER_EXIT with no
+    /// finger down): the pointer is gone (`input.clearHover`).
+    hover_exit: bool = false,
 
     pub fn touchSlice(self: *const Update) []const Pointer {
         return self.touches[0..self.touch_count];
@@ -71,6 +83,15 @@ pub const Tracker = struct {
         var u: Update = .{};
         switch (action) {
             ACTION_DOWN, ACTION_MOVE, ACTION_POINTER_DOWN, ACTION_POINTER_UP, ACTION_UP, ACTION_CANCEL => {},
+            ACTION_HOVER_ENTER, ACTION_HOVER_MOVE => {
+                // A finger on the screen owns the pointer.
+                if (self.primary_id == null and pointers.len > 0) u.hover = pointers[0];
+                return u;
+            },
+            ACTION_HOVER_EXIT => {
+                u.hover_exit = self.primary_id == null;
+                return u;
+            },
             else => return u,
         }
         u.is_touch = true;
@@ -146,6 +167,44 @@ test "hover never reaches the touch feed" {
     try testing.expectEqual(@as(?i32, null), t.primary_id);
 }
 
+test "hover enter and move report the pointer position (#249)" {
+    var t: Tracker = .{};
+    var u = t.apply(ACTION_HOVER_ENTER, 0, &.{.{ .id = 0, .x = 5, .y = 6 }});
+    try testing.expectEqual(@as(?Pointer, .{ .id = 0, .x = 5, .y = 6 }), u.hover);
+    try testing.expect(!u.hover_exit);
+
+    u = t.apply(ACTION_HOVER_MOVE, 0, &.{.{ .id = 0, .x = 7, .y = 8 }});
+    try testing.expectEqual(@as(?Pointer, .{ .id = 0, .x = 7, .y = 8 }), u.hover);
+    try testing.expect(!u.hover_exit);
+
+    u = t.apply(ACTION_HOVER_EXIT, 0, &.{.{ .id = 0, .x = 7, .y = 8 }});
+    try testing.expectEqual(@as(?Pointer, null), u.hover);
+    try testing.expect(u.hover_exit);
+}
+
+test "a hover event with no pointer reports no position" {
+    var t: Tracker = .{};
+    const u = t.apply(ACTION_HOVER_MOVE, 0, &.{});
+    try testing.expectEqual(@as(?Pointer, null), u.hover);
+}
+
+test "touch actions never report a hover" {
+    var t: Tracker = .{};
+    for ([_]i32{ ACTION_DOWN, ACTION_MOVE, ACTION_UP }) |action| {
+        const u = t.apply(action, 0, &.{.{ .id = 0, .x = 1, .y = 2 }});
+        try testing.expectEqual(@as(?Pointer, null), u.hover);
+        try testing.expect(!u.hover_exit);
+    }
+}
+
+test "hover resumes after the touch that interrupted it ends" {
+    var t: Tracker = .{};
+    _ = t.apply(ACTION_DOWN, 0, &.{.{ .id = 0, .x = 1, .y = 1 }});
+    _ = t.apply(ACTION_UP, 0, &.{.{ .id = 0, .x = 2, .y = 2 }});
+    const u = t.apply(ACTION_HOVER_ENTER, 0, &.{.{ .id = 0, .x = 3, .y = 3 }});
+    try testing.expectEqual(@as(?Pointer, .{ .id = 0, .x = 3, .y = 3 }), u.hover);
+}
+
 test "scroll, mouse buttons and outside are not touch either" {
     var t: Tracker = .{};
     for ([_]i32{ ACTION_SCROLL, ACTION_BUTTON_PRESS, ACTION_BUTTON_RELEASE, ACTION_OUTSIDE }) |action| {
@@ -158,8 +217,12 @@ test "scroll, mouse buttons and outside are not touch either" {
 test "hover during a touch leaves the touch untouched" {
     var t: Tracker = .{};
     _ = t.apply(ACTION_DOWN, 0, &.{.{ .id = 3, .x = 10, .y = 20 }});
-    const u = t.apply(ACTION_HOVER_MOVE, 0, &.{.{ .id = 0, .x = 99, .y = 99 }});
+    var u = t.apply(ACTION_HOVER_MOVE, 0, &.{.{ .id = 0, .x = 99, .y = 99 }});
     try testing.expect(!u.is_touch);
+    try testing.expectEqual(@as(?Pointer, null), u.hover);
+    try testing.expectEqual(@as(?i32, 3), t.primary_id);
+    u = t.apply(ACTION_HOVER_EXIT, 0, &.{.{ .id = 0, .x = 99, .y = 99 }});
+    try testing.expect(!u.hover_exit);
     try testing.expectEqual(@as(?i32, 3), t.primary_id);
 }
 

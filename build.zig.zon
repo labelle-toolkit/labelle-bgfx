@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x9cd73c2cb5d6d1eb,
     .name = .labelle_bgfx,
-    .version = "0.49.0",
+    .version = "0.50.0",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // Browser persistent storage (IndexedDB bridge), wasm-only (lazy).
@@ -64,9 +64,14 @@
         //
         // labelle-bgfx#171 (epic #240): + labelle-toolkit/zbgfx#15 (opt-in non-fatal
         // GL compile errors and bgfx::getProgramStatus), merged to fork main as cfa11dd.
+        //
+        // labelle-bgfx#274 (epic #275): repinned to fork main 99020e4 for
+        // labelle-toolkit/zbgfx#17 (fork CI runs `zig build test`) and #18 (#185
+        // follow-ups: a missing sRGB surface format falls back to linear with a
+        // warning; surface-format queries are heap-allocated and handle VK_INCOMPLETE).
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/cfa11dd49f37c9e36795204967a1a07acaf9cde6.tar.gz",
-            .hash = "zbgfx-0.31.0-Sm4IxOYiNQcDzobSZkNMNRgkT4pdjlp51x3Hf53_oZeP",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/99020e4ff45fec4465e4349103b47a17dec9b1a7.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxMkoNQdS5N9rh_T_pm7i3JBGF4NOqjnchhl9IJDX",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",

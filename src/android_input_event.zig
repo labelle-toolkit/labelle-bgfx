@@ -86,7 +86,8 @@ extern fn AKeyEvent_getMetaState(event: *AInputEvent) i32;
 //     `input.zig` reports the desktop mouse — so the engine's existing
 //     mouse-driven UI/hit-testing sees touch with no engine-side changes.
 //     Hover and other non-touch pointer actions are consumed but never reach
-//     the touch state (`android_touch.zig`, #145).
+//     the touch state (`android_touch.zig`, #145); a hovering mouse or
+//     stylus still moves the pointer position (#249).
 //   * Gamepad (#310 Stage 4): KEY events carry BUTTON_*/DPAD_* keycodes;
 //     JOYSTICK-source MOTION events carry analog sticks/triggers/hat. Both
 //     route into the shared `android_gamepad` state (via `input.zig`), keyed
@@ -185,6 +186,9 @@ pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
     // them), and the primary pointer follows its finger by pointer id, with a
     // remaining finger promoted when it lifts (#145).
     const u = touch_tracker.apply(action, action_index, pointers[0..count]);
+    // A hovering mouse or stylus moves the pointer, with no touch (#249).
+    if (u.hover) |p| input.setHoverPointer(p.x, p.y);
+    if (u.hover_exit) input.clearHover();
     if (!u.is_touch) return 1;
 
     // The primary pointer's position drives the pointer location.

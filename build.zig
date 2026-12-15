@@ -1466,6 +1466,17 @@ pub fn build(b: *std.Build) void {
     });
     yuv_uniform_run.root_module.addImport("labelle_android", labelle_android_host_dep.module("labelle_android"));
     test_step.dependOn(&b.addRunArtifact(yuv_uniform_run).step);
+
+    // Mid-clip GPU-YUV → CPU path decision (`video/yuv_path.zig`,
+    // labelle-bgfx#261): pure Zig, host-run. Its own root for the same reason.
+    const yuv_path_run = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/video/yuv_path.zig"),
+            .target = host_target,
+            .optimize = optimize,
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(yuv_path_run).step);
     // Standalone step so CI can run JUST this and assert on its summary
     // (passed, not skipped) without reading the whole suite's totals.
     b.step(

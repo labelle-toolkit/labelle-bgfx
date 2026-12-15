@@ -10,6 +10,21 @@ permissions:
   contents: read
 
 jobs:
+  # Formatting gate (labelle-bgfx#270): every Zig source in the repo must be
+  # `zig fmt`-clean. No build, so this stays cheap.
+  zig-fmt:
+    name: zig fmt --check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: zig fmt --check .
+
   emcc-cache:
     name: Emscripten cache (${{ matrix.os }})
     strategy:

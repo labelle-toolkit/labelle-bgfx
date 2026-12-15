@@ -753,9 +753,21 @@ fn emccEnvironmentKey(key: []const u8) bool {
         if (std.mem.startsWith(u8, key, prefix)) return true;
     }
     for ([_][]const u8{
-        "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "COMSPEC",
-        "PATHEXT", "TMP", "TEMP", "TMPDIR", "LANG", "LD_LIBRARY_PATH",
-        "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "SOURCE_DATE_EPOCH",
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "LANG",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "SOURCE_DATE_EPOCH",
     }) |name| {
         if (std.ascii.eqlIgnoreCase(key, name)) return true;
     }
