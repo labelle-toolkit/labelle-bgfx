@@ -84,6 +84,75 @@ const CAMERA_VIEW_BASE: u16 = 192;
 const CAMERA_VIEW_MAX: u16 = POSTFX_VIEW_BASE - 1; // 32 segment views per frame
 /// Persistent render-target views live BELOW the camera band.
 const RT_VIEW_MAX: u16 = CAMERA_VIEW_BASE - 1; // 191 concurrent RTs — ample
+
+// ── View-id partition (the whole 0..MAX_VIEW space, labelle-bgfx#63) ──
+//
+//   0                              PRIMARY_VIEW (frame clear, pre-viewport draws)
+//   1   .. RT_VIEW_MAX      (191)  persistent render targets (`allocView`)
+//   CAMERA_VIEW_BASE (192)
+//       .. CAMERA_VIEW_MAX  (223)  per-frame camera segments (`nextCameraView`),
+//                                  MINUS the FOREIGN ids below
+//   POSTFX_VIEW_BASE (224)
+//       .. MAX_VIEW         (255)  per-frame post-fx passes (`allocPostFxView`)
+//
+// FOREIGN view ids: ids that another allocator — outside this file, possibly
+// outside this repo — submits into without asking this backend. Every
+// allocator here must skip them. Today there is exactly one:
+//
+//   IMGUI_VIEW (200)  the Dear ImGui overlay. The labelle-imgui bridge submits
+//                     on a HARDCODED view 200 (see `UNBOUND_VIEW` in
+//                     `surfaceless_scale_probe.zig` and `OVERLAY_VIEW` in
+//                     `windowed_screenshot_probe.zig`). It sits inside the
+//                     camera band, so without the carve-out the 9th camera
+//                     segment of a frame would land on it and two unrelated
+//                     renderers would fight over its framebuffer/rect/clear.
+//
+// The id stays in the camera band's slot of `sequenceViews`, which is also
+// where imgui wants to run: after the primary and the camera segments handed
+// out before it. Moving it (or having the bridge ask this backend for an id)
+// is a cross-repo change tracked on #63; until then, this list is the record.
+
+/// The Dear ImGui overlay view, hardcoded in the labelle-imgui bridge. Never
+/// handed out by any allocator in this file.
+pub const IMGUI_VIEW: u16 = 200;
+/// Every view id owned by a foreign allocator (see the partition above).
+const FOREIGN_VIEWS = [_]u16{IMGUI_VIEW};
+
+/// True when `v` belongs to a foreign allocator and must never be handed out.
+fn isForeignView(v: u16) bool {
+    inline for (FOREIGN_VIEWS) |f| {
+        if (v == f) return true;
+    }
+    return false;
+}
+
+/// How many foreign ids fall inside [lo, hi].
+fn foreignViewsIn(lo: u16, hi: u16) u16 {
+    var n: u16 = 0;
+    inline for (FOREIGN_VIEWS) |f| {
+        if (f >= lo and f <= hi) n += 1;
+    }
+    return n;
+}
+
+/// Camera segments available per frame: the band minus the foreign ids in it.
+const CAMERA_SEGMENT_CAP: u16 = CAMERA_VIEW_MAX - CAMERA_VIEW_BASE + 1 -
+    foreignViewsIn(CAMERA_VIEW_BASE, CAMERA_VIEW_MAX);
+
+comptime {
+    // The camera cursor starts at the base and clamps at the top, so neither
+    // end may be foreign (otherwise the reset or the overflow reuse would hand
+    // the foreign id out). Foreign ids must also stay out of the RT band — the
+    // persistent allocator does not skip them — and off the primary.
+    for (FOREIGN_VIEWS) |f| {
+        if (f == CAMERA_VIEW_BASE or f == CAMERA_VIEW_MAX)
+            @compileError("a foreign view id may not sit on a camera-band boundary");
+        if (f <= RT_VIEW_MAX)
+            @compileError("a foreign view id may not sit in the primary/RT band");
+        if (f >= POSTFX_VIEW_BASE)
+            @compileError("a foreign view id may not sit in the post-fx band");
+    }
+}
 var view_in_use: [MAX_VIEW + 1]bool = @splat(false);
 /// The framebuffer each live render-target view is bound to, so the binding can
 /// be RE-APPLIED after a `bgfx.reset` (labelle-bgfx#125). bgfx's `reset` sets
@@ -273,19 +342,38 @@ pub fn renderTargetActive() bool {
 /// Hand out the next transient camera-segment view id for THIS frame.
 /// Monotonic within a frame (submit order == bgfx execution order); clamps at
 /// the band top — an absurd segment count reuses the last id (degraded rects
-/// for the overflow, never an out-of-band view id).
+/// for the overflow, never an out-of-band view id). Skips FOREIGN ids (the
+/// imgui overlay view, #63), so the band holds `CAMERA_SEGMENT_CAP` segments.
 fn nextCameraView() u16 {
     const v = camera_next_view;
     if (camera_next_view < CAMERA_VIEW_MAX) {
         camera_next_view += 1;
+        // The comptime check guarantees CAMERA_VIEW_MAX is not foreign, so
+        // this skip always stops inside the band.
+        while (isForeignView(camera_next_view)) camera_next_view += 1;
     } else if (!camera_band_overflow_warned) {
         camera_band_overflow_warned = true;
         std.log.warn(
             "bgfx: >{d} viewport segments in one frame — overflow segments share the last view (labelle-bgfx#51)",
-            .{CAMERA_VIEW_MAX - CAMERA_VIEW_BASE + 1},
+            .{CAMERA_SEGMENT_CAP},
         );
     }
+    guardForeignView(v);
     return v;
+}
+
+/// Last line of defence (#63): a camera segment must never be handed a view id
+/// another allocator owns. Unreachable by construction (`nextCameraView` skips
+/// them), so this only fires if the partition is edited inconsistently — and
+/// then loudly and by name, instead of as a silent rendering corruption.
+fn guardForeignView(v: u16) void {
+    if (isForeignView(v)) {
+        std.log.err(
+            "bgfx: camera segment was about to use foreign view {d} (IMGUI_VIEW={d}) — view-id partition broken (labelle-bgfx#63)",
+            .{ v, IMGUI_VIEW },
+        );
+        std.debug.assert(false);
+    }
 }
 
 /// Open (or reuse) a band segment with the given rect/scissor state and route
@@ -832,4 +920,47 @@ test "camera-segment views are monotonic per frame, clamp at the band top, and r
     resetCameraFrame();
     try testing.expectEqual(CAMERA_VIEW_BASE, camera_next_view);
     try testing.expect(!camera_band_engaged);
+}
+
+test "camera segments never land on the imgui view, even at 9+ per frame (#63)" {
+    const saved_cursor = camera_next_view;
+    const saved_engaged = camera_band_engaged;
+    const saved_warned = camera_band_overflow_warned;
+    defer {
+        camera_next_view = saved_cursor;
+        camera_band_engaged = saved_engaged;
+        camera_band_overflow_warned = saved_warned;
+    }
+    // The imgui view really is inside the camera band — the case being guarded.
+    try testing.expect(IMGUI_VIEW >= CAMERA_VIEW_BASE and IMGUI_VIEW <= CAMERA_VIEW_MAX);
+    try testing.expect(isForeignView(IMGUI_VIEW));
+    try testing.expectEqual(@as(u16, CAMERA_VIEW_MAX - CAMERA_VIEW_BASE), CAMERA_SEGMENT_CAP);
+
+    resetCameraFrame();
+    camera_band_overflow_warned = true; // silence the overflow warn in the test
+
+    // Fill the whole band in one frame (well past the 9th segment, which used
+    // to be view 200): every id is distinct, in-band, ascending and not imgui's.
+    var seen: [MAX_VIEW + 1]bool = @splat(false);
+    var prev: u16 = 0;
+    var i: u16 = 0;
+    while (i < CAMERA_SEGMENT_CAP) : (i += 1) {
+        const v = nextCameraView();
+        try testing.expect(v != IMGUI_VIEW);
+        try testing.expect(v >= CAMERA_VIEW_BASE and v <= CAMERA_VIEW_MAX);
+        try testing.expect(v > prev);
+        try testing.expect(!seen[v]);
+        seen[v] = true;
+        prev = v;
+    }
+    // The 8th and 9th segments straddle the reserved id.
+    try testing.expect(seen[IMGUI_VIEW - 1] and seen[IMGUI_VIEW + 1]);
+    // Band cap: the last segment is the band top, and overflow reuses it.
+    try testing.expectEqual(CAMERA_VIEW_MAX, prev);
+    try testing.expectEqual(CAMERA_VIEW_MAX, nextCameraView());
+    try testing.expectEqual(CAMERA_VIEW_MAX, nextCameraView());
+
+    // Next frame starts over at the base.
+    resetCameraFrame();
+    try testing.expectEqual(CAMERA_VIEW_BASE, nextCameraView());
 }
