@@ -1,0 +1,58 @@
+<!doctype html>
+<!-- labelle-bgfx wasm-example shell (labelle-bgfx#247) -->
+<!--
+  The `--shell-file` for `zig build wasm-example` (wasm_demo.html). emcc's
+  stock shell keeps a fixed 1024x768 drawing buffer, so the demo neither
+  filled the window nor went fullscreen at native resolution. This page fits
+  the canvas to the viewport the same way labelle-web's default shell does
+  (`fitCanvas: 'auto'` in its loader.js): CSS makes the canvas fill the
+  viewport, and once the module sets `Module.labelleCanvasResizable` (the
+  `--pre-js` from backend.hook.zig, #130) the drawing buffer follows the CSS
+  box times `devicePixelRatio`, checked every animation frame.
+  `framebufferSize()` in src/window.zig reads the buffer size every frame, so
+  bgfx's swapchain follows. Only the in-repo demo uses this page; a generated
+  game is served by labelle-web's own shell.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>labelle-bgfx wasm demo</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+    #canvas { display: block; width: 100vw; height: 100vh; height: 100dvh; background: #000; }
+  </style>
+</head>
+<body>
+  <canvas id="canvas" width="1024" height="768" aria-label="labelle-bgfx demo" tabindex="-1"></canvas>
+  <script>
+    (function (global) {
+      var canvas = document.getElementById('canvas');
+      canvas.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+      // The page owns `Module`; the emitted wasm_demo.js (below) picks it up.
+      var Module = global.Module = global.Module || {};
+      Module.canvas = canvas;
+      /**
+       * Fit the drawing buffer to the canvas's CSS box in device pixels, every
+       * frame, as labelle-web's loader does: a resize, a zoom change (new
+       * devicePixelRatio) or entering fullscreen all show up as a new CSS box
+       * or ratio, and a backend that resets the buffer during init is
+       * corrected on the next frame. Only when the module says its renderer
+       * follows resizes; until its pre-js has run, the buffer stays as is.
+       */
+      function fit() {
+        if (Module.labelleCanvasResizable === true) {
+          var dpr = global.devicePixelRatio || 1;
+          var width = Math.max(1, Math.round(canvas.clientWidth * dpr));
+          var height = Math.max(1, Math.round(canvas.clientHeight * dpr));
+          if (canvas.width !== width) canvas.width = width;
+          if (canvas.height !== height) canvas.height = height;
+        }
+        global.requestAnimationFrame(fit);
+      }
+      fit();
+    })(window);
+  </script>
+  {{{ SCRIPT }}}
+</body>
+</html>

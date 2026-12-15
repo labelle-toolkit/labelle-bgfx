@@ -2040,6 +2040,10 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     });
     // Same flag as the hook's link (#130): this renderer follows canvas resizes.
     build_hook.addCanvasResizablePreJs(b, emcc);
+    // A page that acts on that flag (#247): emcc's stock shell keeps a fixed
+    // 1024x768 buffer; this one fits it to the viewport like labelle-web's.
+    emcc.addArg("--shell-file");
+    emcc.addFileArg2(b.path("example/wasm_shell.html"), .{});
     emcc.addArtifactArg2(example_lib, .{});
     // zbgfx builds THREE static libs — bgfx, bx, bimg — where bx/bimg are linked
     // into bgfx as `other_step` link objects. `addArtifactArg(bgfx)` alone only

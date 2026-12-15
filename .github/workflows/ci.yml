@@ -101,8 +101,8 @@ jobs:
             bgfx-${{ runner.os }}-
       - name: Build + test
         run: zig build test --summary all
-      - name: Browser audio and cursor bridges
-        run: node --test test/web_audio_test.js test/web_cursor_test.js
+      - name: Browser audio and cursor bridges, wasm-example page
+        run: node --test test/web_audio_test.js test/web_cursor_test.js test/wasm_shell_test.js
       # A green suite is not evidence a test RAN. `src/video/desktop.zig`'s one
       # test was invisible to the runner for its whole life (labelle-bgfx#102):
       # `gfx.zig` re-exports the module through a comptime-gated
@@ -590,6 +590,11 @@ jobs:
           # #130: the canvas-resizable --pre-js reached the emitted module.
           grep -q "labelleCanvasResizable" zig-out/web/wasm_demo.js \
             || { echo "FAIL: wasm_demo.js lacks the labelleCanvasResizable pre-js"; exit 1; }
+          # #247: the page is example/wasm_shell.html, which fits the canvas,
+          # not emcc's stock shell (which never reads the flag). The property
+          # name survives emcc's HTML minifier; comments may not.
+          grep -q "labelleCanvasResizable" zig-out/web/wasm_demo.html \
+            || { echo "FAIL: wasm_demo.html is not example/wasm_shell.html"; exit 1; }
       # labelle-bgfx#163: the hook's emcc link (`backend.hook.zig` emLinkStep,
       # the code a generated game runs) must activate the emsdk DEPENDENCY
       # when it falls back to it and it is installed but not activated. The
