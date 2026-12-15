@@ -653,6 +653,26 @@ jobs:
             echo "FAIL: the hook added an activate step for an already-activated emsdk"
             exit 1
           fi
+      # labelle-bgfx#267: the checks above only prove the files exist. The
+      # Debug page aborted at runtime (bx's memory tracking calls
+      # __builtin_return_address, which needs -sUSE_OFFSET_CONVERTER) and CI
+      # stayed green. Load both pages in headless Chromium (WebGL2 through
+      # SwiftShader) and fail on any page error or emscripten abort. Playwright
+      # goes to a temp prefix so the repo gets no package.json. ubuntu-latest
+      # is 26.04: Playwright 1.58.x has no browser build or deps list for it,
+      # 1.66.0 has both.
+      - name: Install headless Chromium (Playwright)
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.66.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+      - name: Load the wasm example pages headlessly (#267)
+        env:
+          NODE_PATH: ${{ runner.temp }}/pw/node_modules
+        run: |
+          set -euo pipefail
+          node test/wasm_page_smoke.js zig-out/web wasm_demo.html 10
+          node test/wasm_page_smoke.js zig-out/web wasm_demo_hook.html 10
 
   # A valid EMSDK is honoured and the emsdk Zig package is never activated
   # (labelle-bgfx#159). labelle-web 0.3's provider installs its own emsdk and
