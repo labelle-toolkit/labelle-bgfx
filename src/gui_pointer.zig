@@ -29,6 +29,15 @@ pub fn pointerPos(down: bool, down_prev: bool, hovering: bool, x: f32, y: f32) P
     return touchPos(down, down_prev, x, y);
 }
 
+/// Whether a pending hover position may move the pointer this frame. Not on
+/// the frame that carries a release: a stylus or mouse that lifts and hovers
+/// before the next frame would otherwise move the release away from where it
+/// lifted, and the click would miss the item under it (#249). The hover then
+/// lands on the next frame.
+pub fn hoverMovesPointer(down: bool, down_prev: bool, hovering: bool) bool {
+    return hovering and !down and !down_prev;
+}
+
 /// Whether a touch end with `fingers_left` still down removes the pointer.
 /// A pinch whose fingers all lift together ends with no tracked pointer, yet
 /// the hover must still go; while a finger stays, ImGui keeps tracking it.
@@ -57,6 +66,14 @@ test "without hover the pointer follows the touch rules" {
     try std.testing.expectEqual(Pos{ .x = absent, .y = absent }, pointerPos(false, false, false, 10, 20));
     try std.testing.expectEqual(Pos{ .x = 10, .y = 20 }, pointerPos(false, true, false, 10, 20));
     try std.testing.expectEqual(Pos{ .x = 10, .y = 20 }, pointerPos(true, false, false, 10, 20));
+}
+
+test "a hover after a release waits until the release frame is done (#249)" {
+    // Release frame: the lift position stays.
+    try std.testing.expect(!hoverMovesPointer(false, true, true));
+    // The frame after: the hover moves the pointer.
+    try std.testing.expect(hoverMovesPointer(false, false, true));
+    try std.testing.expect(!hoverMovesPointer(false, false, false));
 }
 
 test "a touch end that leaves no finger down clears the pointer (pinch end)" {

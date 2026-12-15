@@ -337,6 +337,10 @@ var touch_id: u64 = 0;
 // A mouse or stylus hovering over the window with no button down (#249). It
 // moves `touch_x`/`touch_y` (so the mouse position) but is not a touch.
 var hover_active: bool = false;
+// The hover position, applied to `touch_x`/`touch_y` by `newFrame` so a
+// release still pending for this frame keeps its lift position.
+var hover_x: f32 = 0;
+var hover_y: f32 = 0;
 var pointer_down: bool = false;
 // Previous-frame down state so `newFrame` can derive press/release edges
 // for mouse button 0 from the raw down signal the glue pushes.
@@ -788,6 +792,10 @@ pub fn newFrame() void {
         // The glue updates `pointer_down`/`touch_*` asynchronously between
         // frames; derive this-frame press/release edges and mirror the
         // pointer position into the mouse fields the engine already reads.
+        if (gui_pointer.hoverMovesPointer(pointer_down, pointer_down_prev, hover_active)) {
+            touch_x = hover_x;
+            touch_y = hover_y;
+        }
         mouse_x = touch_x;
         mouse_y = touch_y;
         if (pointer_down and !pointer_down_prev) mouse_pressed[0] = true;
@@ -1108,9 +1116,10 @@ pub fn setTouchPointer(index: u32, x: f32, y: f32, id: i32) void {
 /// Move the pointer for a hovering mouse or stylus (motion HOVER_ENTER /
 /// HOVER_MOVE, #249). Position only: no touch becomes active, the multi-touch
 /// set and the button state stay as they are.
+/// `newFrame` applies it, after any release still pending for the frame.
 pub fn setHoverPointer(x: f32, y: f32) void {
-    touch_x = x;
-    touch_y = y;
+    hover_x = x;
+    hover_y = y;
     hover_active = true;
 }
 
