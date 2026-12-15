@@ -806,9 +806,11 @@ pub const PlaneTextures = struct {
 };
 
 /// True when the GPU-YUV shader program can be created/submitted on this
-/// renderer. The player calls this once when choosing the video path: if it
-/// returns false (e.g. `fs_yuv` won't link), the player permanently uses the
-/// CPU RGBA fallback instead of submitting draws that would no-op (black).
+/// renderer. The player calls this when a clip starts and on each update
+/// while the clip is on the GPU path: once it returns false (e.g. `fs_yuv`
+/// won't link, or the GPU rejected it after the build settled), the clip moves
+/// to the CPU RGBA fallback for good instead of submitting draws that would
+/// no-op (black). See `video/yuv_path.zig` (labelle-bgfx#261).
 /// Wraps `programs.ensureYuvProgram` so `player.zig` need not import `programs`.
 pub fn yuvProgramReady() bool {
     return programs.ensureYuvProgram();

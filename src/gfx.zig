@@ -620,6 +620,29 @@ test "compile probe: every pub fn of gfx/texture.zig is analysed" {
         };
         var p = try VideoPlayer(StubDecoder).init(undefined, .{}, 0);
         p.deinit();
+
+        // The same stub WITH plane output analyses the GPU-YUV branches,
+        // including the mid-clip move to the CPU path in `update`
+        // (labelle-bgfx#261), which the plane-less stub compiles out.
+        const StubPlanesDecoder = struct {
+            inner: StubDecoder = .{},
+            pub fn width(self: *@This()) u32 {
+                return self.inner.width();
+            }
+            pub fn height(self: *@This()) u32 {
+                return self.inner.height();
+            }
+            pub fn deinit(_: *@This()) void {}
+            pub fn decodeFrame(_: *@This(), _: []u8) ?f64 {
+                return null;
+            }
+            pub fn decodeFramePlanes(_: *@This(), _: []u8, _: []u8, _: []u8) ?f64 {
+                return null;
+            }
+        };
+        var pp = try VideoPlayer(StubPlanesDecoder).init(undefined, .{}, 0);
+        pp.update(0);
+        pp.deinit();
     }
 }
 
