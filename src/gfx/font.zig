@@ -450,7 +450,7 @@ pub const DecodedFont = struct {
 
 /// GPU-side font atlas handle.
 ///
-/// bgfx forces one difference from the sokol backend here: the sprite
+/// bgfx forces one detail here: the sprite
 /// program this backend already owns samples an RGBA texture and
 /// multiplies by the vertex colour, so `uploadFontAtlas` expands the
 /// R8 coverage bitmap into RGBA8 (white RGB, alpha = coverage) rather

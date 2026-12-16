@@ -70,9 +70,10 @@ packaging (`aapt2`, `zipalign`, `apksigner`, the generated
 
 ## Notes
 
-- The bgfx shell provides sokol-compat shims (`sapp_android_get_native_activity`,
-  `labelle_android_gamepad_init`/`_shutdown`) so the engine/core Android paths —
-  which assume sokol provides those symbols — resolve without sokol in the graph.
+- The bgfx shell exports the running activity (`labelle_bgfx_get_native_activity`)
+  and links the gamepad JNI glue (`labelle_android_gamepad_init`/`_shutdown`);
+  `src/android.zig` hands both to labelle-core's Android backend seam, which the
+  engine/core Android paths go through.
   Gamepad detection is inert on bgfx-Android for now (a separate ticket).
 - Run with the device **awake and unlocked** — a dozing screen never creates
   the foreground surface, so `INIT_WINDOW`/bgfx-init never fires: the activity

@@ -64,7 +64,7 @@ pub const color = types.color;
 
 pub const setScreenSize = state.setScreenSize;
 // Toggle aspect-fit off around `screen_fill` layers so backdrops stretch to
-// the full framebuffer (no pillarbox stripes). Mirrors sokol/raylib.
+// the full framebuffer (no pillarbox stripes). Mirrors raylib.
 pub const setApplyFit = state.setApplyFit;
 // Physical↔design coordinate conversion for HiDPI input mapping. The
 // camera's `framebufferToWorld` calls `screenToDesign` (guarded by

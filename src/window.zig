@@ -38,8 +38,8 @@ const imgui = if (gui_enabled) struct {
     // The bridge's display-override setter. Zero `w`/`h` leave the bridge on its
     // own backbuffer stats; the `dpi` slot carries `displayScale()` so scripts
     // can size UI density-aware (labelle-bgfx#93). Every pinned bridge already
-    // exports this symbol (the sokol one consumed `dpi` from day one), so the
-    // call links against older labelle-imgui too — it just ignored the value.
+    // exports this symbol, so the call links against older labelle-imgui
+    // too — it just ignored the value.
     extern fn imgui_bridge_set_dims(w: i32, h: i32, dpi: f32) void;
 } else struct {};
 
@@ -336,9 +336,7 @@ const android_nw = struct {
 /// the new surface — the best-supported explanation of the "stretched after
 /// resume + 180° flip" symptom (on-device confirmation pending). Polling
 /// the window each frame is the same reconcile the desktop path does through
-/// `getFramebufferSize`, and it is exactly how sokol_app handles Android
-/// rotation (`_sapp_android_update_dimensions` on every frame; its
-/// `onNativeWindowResized`/`onConfigurationChanged` callbacks are stubs).
+/// `getFramebufferSize`.
 ///
 /// Falls back to the cached dims when there is no window (between `TERM_WINDOW`
 /// and the next `INIT_WINDOW`, or before the first surface) or when the query
@@ -1198,7 +1196,6 @@ pub fn shouldQuit() bool {
 /// next `shouldQuit()` exits the loop — the engine keeps `quit()`
 /// backend-agnostic (it only flips `running`), so without this the bgfx loop
 /// only ever exited on the window's own close button and Exit did nothing.
-/// Mirrors the sokol backend's `sapp.requestQuit`.
 ///
 /// Every call also records the request (`quitRequested`). That is how the
 /// platform shells without a GLFW window see it: on Android the generated
@@ -1242,9 +1239,9 @@ pub fn setTargetFPS(fps: i32) void {
 // `--headless`). The generated desktop loop reads these via the helpers
 // here to: run the GLFW window unmapped (headless — see `initWindowDesktop`),
 // disable vsync so the loop runs flat-out (uncapped), and break after N
-// frames (ticks). Mirrors the sokol backend's `runHeadless` knobs, except
-// bgfx keeps the real GLFW/bgfx loop (it needs a native surface to render +
-// read the backbuffer for `--screenshot`), so "headless" here means an
+// frames (ticks). bgfx keeps the real GLFW/bgfx loop (it needs a native
+// surface to render + read the backbuffer for `--screenshot`), so
+// "headless" here means an
 // invisible window rather than a truly windowless run. libc `getenv` keeps
 // the helpers self-contained (Zig 0.16 dropped `std.posix.getenv`); on
 // Android these env vars are never set, so all three fold to their defaults.
@@ -1478,9 +1475,8 @@ pub fn captureFrameFor(after_sec: f32, fixed_dt_sec: f32) u64 {
 }
 
 // ── Frame timing ───────────────────────────────────────────────────────
-// bgfx has no built-in frame timer (unlike sokol's `sapp.frameDuration`),
-// so we measure the real frame period with a monotonic clock. The
-// generated frame loop derives `dt` from this so the sim is
+// bgfx has no built-in frame timer, so we measure the real frame period
+// with a monotonic clock. The generated frame loop derives `dt` from this so the sim is
 // frame-rate-INDEPENDENT. Previously the bgfx templates hardcoded
 // `dt = 0.016`, which tied game speed to the frame rate — vsync-off at
 // e.g. 300 FPS ran the sim ~3x too fast (workers walked too quickly).
@@ -1990,7 +1986,7 @@ pub fn endFrame() void {
 }
 
 /// Capture the current backbuffer to a file (labelle-cli#227 screenshot
-/// support, mirroring raylib/sokol's `window.takeScreenshot`).
+/// support, mirroring raylib's `window.takeScreenshot`).
 ///
 /// bgfx has no synchronous readback: `requestScreenShot` queues a capture
 /// that bgfx fulfils on the NEXT `bgfx.frame()` by invoking the active
@@ -2311,8 +2307,8 @@ test "surfaceResetTarget: only a positive, CHANGED live size resets the backbuff
     // where the cache kept the old geometry and the compositor scaled it.
     try testing.expectEqual([2]i32{ 1200, 2000 }, surfaceResetTarget(.{ 1200, 2000 }, .{ 2000, 1200 }).?);
     // A 180° flip under sensorLandscape keeps WxH: nothing to reset — the
-    // compositor handles the transform, and a same-size reset is the one sokol
-    // warns produces display artefacts.
+    // compositor handles the transform, and a same-size reset is known to
+    // produce display artefacts.
     try testing.expect(surfaceResetTarget(.{ 2000, 1200 }, .{ 2000, 1200 }) == null);
     // `surfaceLost` zeroes the cache precisely so a surface restored at the
     // SAME size still binds once.

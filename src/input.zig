@@ -163,8 +163,8 @@ var web_touch_state: web_touch.State = .{};
 
 // ── Android analog gamepad state (#310 Stage 4 / #250) ──────────────
 //
-// The shared `android_gamepad` module (`../android_gamepad`, also used by the
-// sokol backend) owns the per-device button/axis state: the Android-keycode →
+// The shared `android_gamepad` module (labelle-android-gamepad) owns the
+// per-device button/axis state: the Android-keycode →
 // canonical `GamepadButton`/`GamepadAxis` mapping, the device-name axis-routing
 // quirk table, and the mutex-guarded device table. The bgfx NativeActivity
 // shell (`android_app.zig`) feeds it raw `AInputEvent` key/motion data; the
@@ -232,7 +232,7 @@ comptime {
 // Controller / 8BitDo raw-HID) that GLFW — the toolkit bgfx uses for windowing —
 // cannot. When false (`.gamepad = .none` opt-out) the `sdl_gamepad` module is
 // NOT in the build graph, so we must not `@import` it, and the desktop getters
-// fall back to the GLFW path (#315). Mirrors raylib/sokol's input.zig.
+// fall back to the GLFW path (#315). Mirrors raylib's input.zig.
 const gamepad_enabled = @import("build_options").gamepad_enabled;
 // When true, the imgui bridge artifact is linked into the final game exe and
 // its `imgui_bridge_mouse_*` externs are defined, so `newFrame` forwards the

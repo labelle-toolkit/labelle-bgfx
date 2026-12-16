@@ -21,9 +21,8 @@ const Material = core.backend_contract.Material;
 // array parameters in Bionic's stdlib.h on the Android NDK 27 sysroot —
 // see Flying-Platform/flying-platform-labelle#450. Macro-replacing
 // `_Nonnull` / `_Nullable` to nothing makes the preprocessor strip them
-// before translate-c sees the declarations. This is the SAME shim the
-// sokol backend uses (backends/sokol/src/stb_shim.h), minus the
-// stb_truetype include — bgfx has its own bitmap font.
+// before translate-c sees the declarations. The stb_truetype include is
+// left out — bgfx has its own bitmap font.
 //
 // Zig 0.17 removed `@cImport`: the header is translated by the build
 // (`addStbBindings` in build.zig) and arrives as the `stb_c` module.
@@ -900,9 +899,8 @@ pub fn drawPlanesPro(pt: PlaneTextures, source: Rectangle, dest: Rectangle, orig
 
 // ── Image decoding helpers ─────────────────────────────────────────────
 
-/// CPU-decoded image owned by the caller's allocator. See sokol's
-/// `DecodedImage` doc-comment for why this is defined per-backend
-/// instead of imported from labelle-gfx — same reasoning applies.
+/// CPU-decoded image owned by the caller's allocator. Defined per-backend
+/// instead of imported from labelle-gfx.
 pub const DecodedImage = struct {
     pixels: []u8,
     width: u32,

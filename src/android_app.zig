@@ -1,7 +1,7 @@
 /// bgfx Android app shell — the NativeActivity glue entry point.
 ///
-/// sokol hides this inside `sokol_app`; the bgfx backend has no equivalent,
-/// so this module is the hand-rolled analog. It is built on the NDK's
+/// bgfx has no app/activity layer of its own, so this module is the
+/// hand-rolled NativeActivity shell. It is built on the NDK's
 /// `android_native_app_glue` (compiled into the Android build by
 /// `build.zig`, Android-gated). The glue spins up a dedicated thread, sets
 /// up an `ALooper`, and calls our `android_main(app)` — from there we drive:
@@ -486,8 +486,7 @@ fn recoverDegenerateWindow(activity: *ANativeActivity) void {
 //     `backend_input.android`) binds `extern "c"` to build the seam's
 //     `get_native_activity` vtable entry. A C symbol (not a Zig import)
 //     deliberately breaks the would-be module cycle: the shell imports
-//     `input`, so `input` can't import the shell back — exactly how the sokol
-//     adapter reaches sokol_app's `sapp_android_get_native_activity()`.
+//     `input`, so `input` can't import the shell back.
 ///
 /// With several activity instances alive (#143) these follow the bgfx
 /// OWNER (`adoptAccessors`, on grant), since it is the owner's thread that

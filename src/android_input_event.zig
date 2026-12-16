@@ -21,8 +21,8 @@ const AKEY_EVENT_ACTION_UP: i32 = 1;
 // the system BACK key. If we leave that unconsumed, Android performs back
 // navigation (the activity finishes — the game quits) the moment the player
 // presses B. We consume BACK only when it originates from a gamepad source
-// (so the real system BACK gesture/button is untouched). Mirrors sokol's
-// B->BACK guard (assembler#248).
+// (so the real system BACK gesture/button is untouched). The B->BACK guard
+// comes from assembler#248.
 const AKEYCODE_BACK: i32 = 4;
 
 // ── AInputEvent source classes/sources (android/input.h) ────────────
