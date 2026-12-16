@@ -236,7 +236,11 @@ const BackendGfxType = @import("backend_gfx");
             };
         }
 
-        window.endFrame();
+        // Socket-preview frame readback (labelle-bgfx#288): filled by the
+        // assembler when the manifest declares `.preview_readback`, empty
+        // otherwise. It runs `window.preview_pbo.frame()`, which publishes the
+        // last captured frame and asks `endFrame` to capture this one.
+{{preview_readback}}        window.endFrame();
 
         // Surfaceless capture, past the swap (see rationale above). Gated so the
         // template stays compatible with bgfx backends predating `captureHeadless`.

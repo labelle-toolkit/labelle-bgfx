@@ -17,6 +17,8 @@ const renderer_select = @import("renderer_select.zig");
 /// (labelle-bgfx#182). Reset on every successful init and after every
 /// shutdown; bumped after each per-frame `bgfx.frame()` in `endFrame`.
 const frame_counter = @import("frame_counter.zig");
+/// Socket-preview frame readback (labelle-bgfx#288), exposed as `preview_pbo`.
+const preview_readback = @import("preview_readback.zig");
 /// labelle-core, for the comptime window-contract conformance gate below.
 const core = @import("labelle-core");
 
@@ -1960,6 +1962,9 @@ var pending_screenshot_buf: [1024:0]u8 = undefined;
 var has_pending_screenshot: bool = false;
 
 pub fn endFrame() void {
+    // Read (and clear) the preview's capture request every frame, even when a
+    // `--screenshot` takes this frame's slot below.
+    const preview_capture = preview_readback.takeCaptureRequest();
     // Queue the backbuffer capture (if requested) BEFORE the frame swap so
     // bgfx fulfils it for THIS frame's content — the scene + imgui overlay
     // just submitted. Requesting after `bgfx.frame()` (a separate empty
@@ -1975,6 +1980,14 @@ pub fn endFrame() void {
         const invalid_fb = bgfx.FrameBufferHandle{ .idx = INVALID_HANDLE };
         bgfx.requestScreenShot(invalid_fb, &pending_screenshot_buf);
         has_pending_screenshot = false;
+    } else if (preview_capture and !isSurfaceless()) {
+        // Socket-preview frame capture (labelle-bgfx#288), same async path.
+        // bgfx keeps ONE screenshot request per framebuffer per frame, so a
+        // user `--screenshot` above wins and the preview skips this frame.
+        // `bgfx_callback.screenShot` routes it to `preview_readback.onCapture`
+        // by its path instead of writing a file.
+        const invalid_fb = bgfx.FrameBufferHandle{ .idx = INVALID_HANDLE };
+        bgfx.requestScreenShot(invalid_fb, preview_readback.capture_path.ptr);
     }
     _ = bgfx.frame(0);
     gfx.shaderMaterialFrameEnd();
@@ -2018,6 +2031,25 @@ pub fn takeScreenshot(path: [:0]const u8) void {
     @memcpy(pending_screenshot_buf[0 .. path.len + 1], path[0 .. path.len + 1]);
     has_pending_screenshot = true;
 }
+
+/// Socket-preview frame readback (labelle-bgfx#288). The generated `main.zig`
+/// drives this exactly as it drives labelle-raylib's `window.preview_pbo`: it
+/// `attach`es the `engine.Preview` vtable when `LABELLE_PREVIEW` connects,
+/// calls `frame()` once per frame before `endFrame`, and `deinit`s on exit.
+/// The name is kept for that shared codegen; bgfx reads the backbuffer back
+/// through `requestScreenShot`, not a GL PBO. See `preview_readback.zig`.
+pub const preview_pbo = struct {
+    pub const PreviewPboVtable = preview_readback.PreviewPboVtable;
+    pub const attach = preview_readback.attach;
+    pub const deinit = preview_readback.deinit;
+
+    /// Publish the newest finished capture and ask for the next one, at the
+    /// current backbuffer size in pixels.
+    pub fn frame() void {
+        const fb = framebufferSize();
+        preview_readback.frame(fb[0], fb[1]);
+    }
+};
 
 pub fn clearBackground(r: u8, g: u8, b: u8, a: u8) void {
     clear_color = @as(u32, r) << 24 | @as(u32, g) << 16 | @as(u32, b) << 8 | @as(u32, a);
