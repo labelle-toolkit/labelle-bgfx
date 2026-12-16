@@ -21,7 +21,7 @@
 //! dependency (`b.dependencyLazy("emsdk", .{})`, only without a valid EMSDK —
 //! assembler#823). bgfx creates its own
 //! WebGL2 context on the emscripten canvas (the canvas selector is handed to bgfx
-//! via `PlatformData.nwh` in src/window.zig), so — unlike raylib — there is no
+//! via `PlatformData.nwh` in src/window.zig), so there is no
 //! GLFW emulation and no asyncify; the flag set is WebGL2 + the GL proc-address
 //! helper + memory-growth/stack. The wasm bgfx artifact is the same
 //! `zbgfx.artifact("bgfx")` (the apotema/zbgfx fork compiles it for
@@ -344,9 +344,9 @@ fn getAndroidNdkSysroot(b: *std.Build) ?[]const u8 {
 
 // ── wasm emcc residual — the emLinkStep reconstruction (labelle-bgfx#8) ─────
 //
-// Shipped (0.4.x, browser-verified); mirrors the proven raylib wasm hook. The
-// hook is std-only and cannot import the provider package, so — like raylib —
-// the emcc link step is reconstructed from ONLY `std.Build` + the emsdk
+// Shipped (0.4.x, browser-verified); same shape as labelle-wgpu's wasm hook.
+// The hook is std-only and cannot import the provider package, so the emcc
+// link step is reconstructed from ONLY `std.Build` + the emsdk
 // dependency: it locates `emcc` under the resolved emsdk (`emTool`) and shells
 // out with the web settings.
 //
@@ -355,15 +355,16 @@ fn getAndroidNdkSysroot(b: *std.Build) ?[]const u8 {
 // backend-agnostic memory-growth / stack-size / assertions gating.
 
 /// The C-stack bump the wasm build needs (Emscripten defaults to a 64 KB stack,
-/// which the engine's scene-load + atlas-decode path overflows). Mirrors raylib.
+/// which the engine's scene-load + atlas-decode path overflows). Same value as
+/// labelle-wgpu.
 pub const wasm_stack_size_arg = "-sSTACK_SIZE=524288";
 
-/// Allow the WASM heap to grow at runtime. Mirrors raylib.
+/// Allow the WASM heap to grow at runtime. Same as labelle-wgpu.
 pub const wasm_allow_memory_growth_arg = "-sALLOW_MEMORY_GROWTH=1";
 
 /// bgfx creates its OWN WebGL2 context against the emscripten canvas (the canvas
 /// selector is handed to bgfx via `PlatformData.nwh`, see src/window.zig's
-/// `initWindowWasm`), so — unlike raylib's web build — there is NO GLFW emulation
+/// `initWindowWasm`), so there is NO GLFW emulation
 /// and NO asyncify: the frame is driven by `emscripten_set_main_loop`. These force
 /// a WebGL2 context (bgfx's GL renderer prefers GLES3).
 pub const wasm_min_webgl_arg = "-sMIN_WEBGL_VERSION=2";
@@ -377,8 +378,8 @@ pub const wasm_gl_get_proc_address_arg = "-sGL_ENABLE_GET_PROC_ADDRESS=1";
 /// `framebufferSize()` in src/window.zig reads the live drawing-buffer size
 /// every frame, so a page may size the buffer to the viewport ×
 /// `devicePixelRatio`. labelle-web's default shell fits the canvas only when
-/// it sees this flag; raylib (fixed viewport) never sets it, so its pages keep
-/// the CSS-only scaling. The string key survives closure's property renaming.
+/// it sees this flag; a fixed-viewport backend never sets it, so its pages
+/// keep the CSS-only scaling. The string key survives closure's property renaming.
 pub const wasm_canvas_resizable_pre_js = "Module['labelleCanvasResizable'] = true;\n";
 pub const wasm_canvas_resizable_pre_js_name = "labelle-canvas-resizable.pre.js";
 
@@ -753,7 +754,7 @@ const BuildFs = struct {
 /// the CLI's managed emsdk — assembler#535 Option A) when set
 /// AND present on disk; otherwise resolves inside the emsdk build dependency via
 /// a forward-slash join (NOT `b.pathJoin`) so the emsdk-relative sub-path stays
-/// portable — mirrors raylib's hook. The dep stays the default source; env is an
+/// portable. The dep stays the default source; env is an
 /// override (no HookContext/EmLinkOptions ABI change — the dep is still passed in).
 /// Also returns the EM_CONFIG of whichever emsdk was chosen (#161), and on the
 /// dependency fallback the activate step the link must wait on, if any (#163).
@@ -817,7 +818,7 @@ fn depActivateStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.
 }
 
 /// Reconstruction of the emcc link step using only `std.Build` + the emsdk
-/// dependency (mirrors raylib's hook). Builds the `emcc` shell-out that links
+/// dependency (as labelle-wgpu's hook does). Builds the `emcc` shell-out that links
 /// `lib_main` + the `bgfx` archive into the `.html`/`.wasm`/`.js` module and
 /// installs them under `web/`. Returns the install step so the caller can wire it
 /// into `b.getInstallStep()` + the run step.
@@ -825,7 +826,7 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     // Pass emcc as a LazyPath via addFileArg so the emsdk path resolves lazily at
     // step-execution time — NOT eagerly at build-configuration time. `Run.create`
     // + `addFileArg` is the lazy-safe form; the step name "emcc" also hides the
-    // resolved path in the log. Mirrors raylib's hook.
+    // resolved path in the log. labelle-wgpu's hook does the same.
     const emcc = std.Build.Step.Run.create(b, "emcc");
     const em = emTool(b, options.emsdk, "emcc");
     emcc.addFileArg2(em.exe, .{});
@@ -1008,8 +1009,8 @@ pub fn post_wire(b: *std.Build, ctx: HookContext) void {
                 .wasm_threads = ctx.wasm_threads,
                 .link_opt = link_opt,
             });
-            // `post_wire` is void, so it owns the install/run wiring (mirrors
-            // raylib's wasm arm).
+            // `post_wire` is void, so it owns the install/run wiring (same as
+            // labelle-wgpu's wasm arm).
             b.getInstallStep().dependOn(&install.step);
             const run_step = b.step("run", "Serve WASM build");
             run_step.dependOn(&install.step);

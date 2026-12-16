@@ -232,7 +232,7 @@ comptime {
 // Controller / 8BitDo raw-HID) that GLFW — the toolkit bgfx uses for windowing —
 // cannot. When false (`.gamepad = .none` opt-out) the `sdl_gamepad` module is
 // NOT in the build graph, so we must not `@import` it, and the desktop getters
-// fall back to the GLFW path (#315). Mirrors raylib's input.zig.
+// fall back to the GLFW path (#315). labelle-wgpu's input.zig gates the same way.
 const gamepad_enabled = @import("build_options").gamepad_enabled;
 // When true, the imgui bridge artifact is linked into the final game exe and
 // its `imgui_bridge_mouse_*` externs are defined, so `newFrame` forwards the
@@ -1211,8 +1211,8 @@ pub fn applyGamepadMotion(device_id: i32, axes: [agp.FORWARDED_AXIS_COUNT]f32) v
 //
 // DESKTOP (GLFW): a controller is readable as a "gamepad" only when its GUID
 // has an SDL gamecontroller mapping (`glfw.getGamepadState`). We translate the
-// engine's canonical raylib-compatible numbering — buttons [0,17], axes [0,5]
-// (LX, LY, RX, RY, LT, RT), matching `android_gamepad` + the raylib/sdl
+// engine's canonical numbering — buttons [0,17], axes [0,5]
+// (LX, LY, RX, RY, LT, RT), matching `android_gamepad` + the sdl
 // backends — to GLFW's standard layout. The two "trigger-as-button" canonical
 // codes (LEFT/RIGHT_TRIGGER_2) are derived from the analog trigger axes.
 //

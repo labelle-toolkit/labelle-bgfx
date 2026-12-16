@@ -80,7 +80,7 @@ const wasm_canvas_selector: [:0]const u8 = "#canvas";
 // Phase 3): `width`/`height`/`frameDuration`/`requestQuit` (required) plus the
 // loop-model `shouldQuit` and optional display/screenshot toggles. Fails the
 // build with a named-decl list if any required method is missing or misnamed —
-// the formal replacement for the prior raylib-dialect names. bgfx IS a loop
+// the formal replacement for the prior backend-specific names. bgfx IS a loop
 // backend: it declares `shouldQuit`, so `core.Window(@This()).ownsLoop()` is
 // true and the shared run-loop templates gate on it.
 comptime {
@@ -1986,7 +1986,7 @@ pub fn endFrame() void {
 }
 
 /// Capture the current backbuffer to a file (labelle-cli#227 screenshot
-/// support, mirroring raylib's `window.takeScreenshot`).
+/// support, the same `window.takeScreenshot` labelle-wgpu exposes).
 ///
 /// bgfx has no synchronous readback: `requestScreenShot` queues a capture
 /// that bgfx fulfils on the NEXT `bgfx.frame()` by invoking the active

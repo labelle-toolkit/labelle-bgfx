@@ -104,8 +104,8 @@ fn addMiniaudioBindings(
 
 /// True when `t` is a native desktop OS (matches the shared sdl_gamepad source's
 /// comptime `is_desktop`): only there are the SDL `extern`s referenced and SDL
-/// must be linked. Android/iOS/wasm are excluded. Mirrors `targetIsDesktop` in
-/// the raylib backend build.zig.
+/// must be linked. Android/iOS/wasm are excluded. Same as `targetIsDesktop` in
+/// labelle-wgpu's build.zig.
 fn targetIsDesktop(t: std.Target) bool {
     if (t.abi == .android or t.abi == .androideabi) return false;
     if (t.cpu.arch.isWasm()) return false;
@@ -118,7 +118,7 @@ fn targetIsDesktop(t: std.Target) bool {
 /// macOS Homebrew SDL2 library path for a NATIVE macOS host build (Zig does
 /// not search Homebrew by default). Returns null when cross-compiling or on
 /// Linux/Windows (system search resolves SDL2). No include path is needed —
-/// sdl_gamepad uses `extern fn`. Mirrors raylib's `sdlLibPath`.
+/// sdl_gamepad uses `extern fn`. Same as labelle-wgpu's `sdlLibPath`.
 fn sdlLibPath(b: *std.Build, target_os: std.Target.Os.Tag, host_os: std.Target.Os.Tag) ?[]const u8 {
     if (target_os != .macos or host_os != .macos) return null;
     if (dirExists(b, "/opt/homebrew/lib")) return "/opt/homebrew/lib";
@@ -198,7 +198,8 @@ pub fn build(b: *std.Build) void {
         return;
     }
 
-    // Desktop gamepad source toggle (core#28 slice 5), mirroring raylib.
+    // Desktop gamepad source toggle (core#28 slice 5); labelle-wgpu uses the
+    // same option names and defaults.
     // When true (default, `.gamepad = .auto`), the shared windowless-SDL desktop
     // gamepad source is wired into `input` and SDL2 is linked on desktop, so the
     // input getters route through SDL's HIDAPI drivers (which decode Switch-mode
@@ -324,7 +325,7 @@ pub fn build(b: *std.Build) void {
 
     // stb_image implementation TU — defines STB_IMAGE_IMPLEMENTATION +
     // STBI_NO_STDIO and includes stb_image.h. This is what gives the bgfx
-    // backend PNG decoding at parity with the raylib backend.
+    // backend its PNG decoding.
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = &.{} });
     // stb_truetype implementation TU — the TTF/OTF baker behind
     // `gfx/font.zig`'s `decodeFont`. Same shape as stb_image above: a
@@ -334,7 +335,7 @@ pub fn build(b: *std.Build) void {
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_truetype_impl.c"), .flags = &.{} });
 
     // Shared windowless-SDL desktop gamepad source (core#28). One copy lives
-    // in `backends/sdl_gamepad/`; the raylib AND bgfx desktop backends
+    // in `backends/sdl_gamepad/`; the desktop backends (bgfx, wgpu)
     // route their gamepad state/hotplug through it so the Switch/8BitDo raw-HID
     // handshake GLFW can't decode is handled once. Imported under the
     // `sdl_gamepad` key by `input.zig`. We unify labelle-core onto it (it
@@ -344,8 +345,8 @@ pub fn build(b: *std.Build) void {
     // Gated on `gamepad_enabled` AND a desktop target: when opted out OR on a
     // non-desktop target (Android/iOS/wasm), the sub-package is not resolved as
     // a dependency, so nothing pulls SDL into the graph and we don't require
-    // `labelle_sdl_gamepad` to be staged where it's never used. (Unlike
-    // raylib, bgfx routes Linux desktop through SDL too — it has no
+    // `labelle_sdl_gamepad` to be staged where it's never used. (bgfx
+    // routes Linux desktop through SDL too — it has no
     // labelle-core udev/evdev route wired into `input`; the GLFW path is the
     // only non-SDL fallback, used on `.gamepad = .none`.)
     const sdl_gp_mod: ?*std.Build.Module = if (gamepad_enabled and !is_android and targetIsDesktop(target.result)) blk: {
@@ -391,7 +392,8 @@ pub fn build(b: *std.Build) void {
     // gates every SDL `extern` behind a comptime desktop check, so
     // Android/iOS/wasm builds reference no SDL symbols and pull no SDL. No
     // `@cImport`/include path is needed (the source uses `extern fn`); only the
-    // link + (on macOS Homebrew) the library path matters. Mirrors raylib.
+    // link + (on macOS Homebrew) the library path matters. labelle-wgpu
+    // wires it the same way.
     if (sdl_gp_mod != null) {
         input_mod.link_libc = true;
         if (sdlLibPath(b, target.result.os.tag, builtin.target.os.tag)) |p| {
@@ -1689,7 +1691,7 @@ pub fn build(b: *std.Build) void {
 /// WASM (Emscripten / WebGL2) build — SHIPPED + browser-verified (bgfx-wasm
 /// epic labelle-bgfx#8, released in 0.4.x).
 ///
-/// Mirrors the PROVEN raylib wasm pattern:
+/// Follows the standard labelle wasm pattern (labelle-wgpu uses it too):
 ///   * emsdk sysroot plumbed into the C compile so `stb_image_impl.c` finds
 ///     `<stdlib.h>`/`<stdio.h>` — Zig ships no libc headers for
 ///     wasm32-emscripten; they live in emsdk's sysroot. Taken from a valid `EMSDK` when one is set, else from the
@@ -2034,8 +2036,8 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     // emcc link step. Use the emcc from the SAME emsdk whose sysroot the C/C++
     // TUs above include (external EMSDK or the package, `emcc_exe` above), so
     // the example links on any host with no risk of a PATH `emcc` mismatching
-    // the sysroot. bgfx creates its own WebGL2 context on `#canvas`, so — unlike
-    // raylib — there is NO GLFW emulation and NO asyncify; the frame is driven by
+    // the sysroot. bgfx creates its own WebGL2 context on `#canvas`, so there
+    // is NO GLFW emulation and NO asyncify; the frame is driven by
     // emscripten_set_main_loop.
     const emcc = std.Build.Step.Run.create(b, "emcc");
     emcc.addFileArg2(emcc_exe, .{});

@@ -63,7 +63,7 @@
         .raw_gui_adapter,
         // WASM/Emscripten/WebGL2 (bgfx-wasm epic labelle-bgfx#8, shipped in
         // 0.4.x, browser-verified). The web PlatformEntry + template + emcc hook
-        // arm mirror the proven raylib wasm pattern and build end-to-end: a
+        // arm follow the standard labelle wasm pattern and build end-to-end: a
         // full labelle game builds+runs on bgfx/WebGL2 via the assembler's
         // v2-manifest path (see `.platforms.wasm` + backend.hook.zig / build.zig
         // `buildWasm`).
@@ -199,10 +199,10 @@
             .package = .{ .apk = .{ .manifest = "AndroidManifest.xml.tmpl" } },
         },
         // WASM/Emscripten/WebGL2 (bgfx-wasm epic labelle-bgfx#8, shipped in
-        // 0.4.x, browser-verified) — mirrors the proven raylib wasm PlatformEntry
+        // 0.4.x, browser-verified) — the standard labelle wasm PlatformEntry
         // (`.callback` loop driven by `emscripten_set_main_loop`, static
         // `wasm32-emscripten` triple, emcc `post_wire` residual, `.web` package).
-        // Like raylib+android, wasm has NO per-platform `dep_options`, so it
+        // Like android, wasm has NO per-platform `dep_options`, so it
         // inherits the base `gui_enabled` UNCHANGED (merge contract).
         //
         // Builds end-to-end: the `bgfx` artifact below is compiled for
@@ -217,7 +217,7 @@
             .entry = "templates/wasm.txt",
             // bgfx's web target drives the loop via `emscripten_set_main_loop`
             // (templates/wasm.txt) — a callback, NOT the desktop generated
-            // `while`. Matches raylib's wasm entry (contrast desktop `.loop`).
+            // `while`. Matches labelle-wgpu's wasm entry (contrast desktop `.loop`).
             .loop_style = .callback,
             .target = .{ .triple = "wasm32-emscripten" }, // static
             // The wasm/WebGL `bgfx` archive (compiled for wasm32-emscripten by
@@ -225,7 +225,7 @@
             // desktop-only, like android).
             .artifacts = .{.{ .name = "bgfx" }},
             // Empty per-platform list → inherits the base `gui_enabled` UNCHANGED
-            // (merge contract), matching android + raylib-wasm.
+            // (merge contract), matching android.
             .dep_options = .{},
             // The hook's wasm `post_wire` falls back to the emsdk package via
             // `b.lazyDependency("emsdk", .{})` only without a valid EMSDK;
