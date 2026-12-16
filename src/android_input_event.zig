@@ -112,8 +112,12 @@ pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
     // Listeners registered with `core.android` (a plugin's input source,
     // labelle-bgfx#293) see every event first. One that consumes it ends
     // here: the event is reported handled and skips the paths below. With no
-    // listener, or none consuming, this changes nothing.
-    if (core.android.dispatchInputEvent(@ptrCast(event))) return 1;
+    // listener, or none consuming, this changes nothing. The generated build
+    // swaps in the project's `.core_version`, which may predate
+    // `core.android` (v3.1.0); with such a core this step is compiled out.
+    if (comptime @hasDecl(core, "android")) {
+        if (core.android.dispatchInputEvent(@ptrCast(event))) return 1;
+    }
     const etype = AInputEvent_getType(event);
     const source = AInputEvent_getSource(event);
     const device_id = AInputEvent_getDeviceId(event);
