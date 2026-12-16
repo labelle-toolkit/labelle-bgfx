@@ -51,7 +51,19 @@ pub fn fitRects(fit_tag: u8, vw: f32, vh: f32, sw: f32, sh: f32) FitRects {
     }
 }
 
-/// Fullscreen submission stretches design coordinates across the framebuffer.
+/// The surface a fullscreen video is fitted against: the size the draws
+/// actually land on (labelle-bgfx#250). While a render target is active
+/// (whole-frame post-fx, `render_target.begin` → `state.setTargetSize`) that
+/// is the target, which the composite then letterboxes into the framebuffer;
+/// otherwise it is the physical framebuffer. Fitting against the framebuffer
+/// inside a design-sized target drew the clip neither full-surface nor
+/// design-fitted (#229's ultrawide math applied to the wrong surface).
+pub fn fullscreenSurface(target: ?[2]i32, physical: [2]i32) [2]i32 {
+    return target orelse physical;
+}
+
+/// Fullscreen submission stretches design coordinates across the surface
+/// (`fullscreenSurface`) with the aspect-fit off.
 pub fn toDesignRect(rect: Rectangle, surface: [2]i32, design: [2]i32) Rectangle {
     const sx = @as(f32, @floatFromInt(design[0])) / @as(f32, @floatFromInt(surface[0]));
     const sy = @as(f32, @floatFromInt(design[1])) / @as(f32, @floatFromInt(surface[1]));
@@ -129,4 +141,40 @@ test "matched aspect: cover/contain/stretch all agree (no crop, no bars)" {
         try std.testing.expectEqual(@as(f32, 720), r.dest.height);
         try std.testing.expectEqual(@as(f32, 0), r.dest.x);
     }
+}
+
+test "fullscreen video under whole-frame post-fx is fitted to the target, not the framebuffer (#250)" {
+    // The issue's example: design 1024x768, framebuffer 3440x1440, a 16:9 clip
+    // with `contain`, post-fx active (a design-sized 1024x768 target).
+    const design = [2]i32{ 1024, 768 };
+    const physical = [2]i32{ 3440, 1440 };
+    const surface = fullscreenSurface(design, physical);
+    try std.testing.expectEqual(design, surface);
+    const r = fitRects(2, 1920, 1080, @floatFromInt(surface[0]), @floatFromInt(surface[1]));
+    const dst = toDesignRect(r.dest, surface, design);
+    // Contained in the target: full width, 576 rows centred (96 px bars). The
+    // composite then letterboxes the whole target into the framebuffer, so the
+    // clip keeps its 16:9 shape. Fitting against the framebuffer gave
+    // x≈131 w≈762 h=768 inside the target: a 1:1-ish, distorted clip.
+    try std.testing.expectApproxEqAbs(@as(f32, 0), dst.x, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 1024), dst.width, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 96), dst.y, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 576), dst.height, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 16.0 / 9.0), dst.width / dst.height, 0.001);
+
+    // Without a target the framebuffer is the surface (the #229 behaviour).
+    try std.testing.expectEqual(physical, fullscreenSurface(null, physical));
+}
+
+test "a target that is not design-sized keeps the clip's aspect after the composite (#250)" {
+    // The fit-off draw stretches the design canvas over the target; the
+    // design->target scale must undo `toDesignRect`'s target->design scale.
+    const design = [2]i32{ 800, 600 };
+    const target = [2]i32{ 1600, 1200 };
+    const surface = fullscreenSurface(target, .{ 2000, 1200 });
+    const r = fitRects(2, 1280, 720, @floatFromInt(surface[0]), @floatFromInt(surface[1]));
+    const dst = toDesignRect(r.dest, surface, design);
+    const in_target_w = dst.width * @as(f32, @floatFromInt(target[0])) / @as(f32, @floatFromInt(design[0]));
+    const in_target_h = dst.height * @as(f32, @floatFromInt(target[1])) / @as(f32, @floatFromInt(design[1]));
+    try std.testing.expectApproxEqAbs(@as(f32, 16.0 / 9.0), in_target_w / in_target_h, 0.001);
 }

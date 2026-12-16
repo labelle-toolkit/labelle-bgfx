@@ -82,7 +82,8 @@ pub const VideoBackend = struct {
     pub fn drawVideoFullscreen(id: u32, fit_tag: u8) void {
         const s = slotPtr(id) orelse return;
         const size = s.player.decoder.intrinsicSize();
-        const surface = state.physicalSize();
+        // The size the draws land on: a post-fx target when one is active (#250).
+        const surface = fit.fullscreenSurface(state.targetSize(), state.physicalSize());
         if (surface[0] <= 0 or surface[1] <= 0) return;
         const r = web.fullscreenRects(
             fit_tag,
