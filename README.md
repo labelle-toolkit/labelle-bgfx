@@ -19,7 +19,7 @@ Opt in explicitly via `backend_package`:
     .backend_package = .{
         .name = "bgfx",
         .repo = "github.com/labelle-toolkit/labelle-bgfx",
-        .version = "0.45.0",
+        .version = "0.53.0",
     },
     // ...
 }
@@ -196,7 +196,7 @@ non-`none` shader takes precedence over the curated effect field.
 The renderer selects `glsl`, `essl`, `spv`, or `mtl`. Empty selected variants return
 `error.Unsupported`; no other renderer's binary is substituted. Direct3D is not
 advertised: this backend has no matching sprite vertex binary for it yet. The
-binaries must come from the pinned bgfx shaderc (v12 container, bgfx API 161). Metal uses its
+binaries must come from the pinned bgfx shaderc (v14 container, bgfx API 175). Metal uses its
 normal source-containing output, not an opaque precompiled metallib.
 
 ```zig
@@ -306,7 +306,7 @@ affected effect. See `RFC-MATERIAL-POSTFX.md` (labelle-gfx).
 The embedded bytecode in `src/shaders.zig` is produced offline (there is no
 in-tree shader-compile build step; the sprite/YUV arrays are hand-committed the
 same way). Build `shaderc` from the pinned zbgfx, then compile each shader for
-`{linux/330, android/300_es, osx/metal, linux/spirv}` (API 161 shaderc rejects GLSL profiles below 330):
+`{linux/330, android/300_es, osx/metal, linux/spirv}` (shaderc since API 161 rejects GLSL profiles below 330):
 
 ```shell
 # in the resolved zbgfx package dir:

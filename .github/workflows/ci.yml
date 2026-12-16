@@ -10,6 +10,21 @@ permissions:
   contents: read
 
 jobs:
+  # Formatting gate (labelle-bgfx#270): every Zig source in the repo must be
+  # `zig fmt`-clean. No build, so this stays cheap.
+  zig-fmt:
+    name: zig fmt --check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - run: zig fmt --check .
+
   emcc-cache:
     name: Emscripten cache (${{ matrix.os }})
     strategy:
@@ -29,6 +44,7 @@ jobs:
           python-version: '3.12'
       - run: zig test backend.hook.zig
       - run: python test/emcc_cache_test.py
+      - run: python test/emcc_stderr_test.py
 
   # Missing-SDL2 message (labelle-cli#471 S2). On Windows, Zig has no default
   # SDL2 search path, so a desktop build with the gamepad source wired used
@@ -101,8 +117,8 @@ jobs:
             bgfx-${{ runner.os }}-
       - name: Build + test
         run: zig build test --summary all
-      - name: Browser audio and cursor bridges
-        run: node --test test/web_audio_test.js test/web_cursor_test.js
+      - name: Browser audio and cursor bridges, wasm-example page
+        run: node --test test/web_audio_test.js test/web_cursor_test.js test/wasm_shell_test.js
       # A green suite is not evidence a test RAN. `src/video/desktop.zig`'s one
       # test was invisible to the runner for its whole life (labelle-bgfx#102):
       # `gfx.zig` re-exports the module through a comptime-gated
@@ -587,6 +603,14 @@ jobs:
           # GNU (single space) and BSD (double) od.
           head -c 4 zig-out/web/wasm_demo.wasm | od -An -tx1 | tr -s ' ' | grep -q '00 61 73 6d' \
             || { echo "FAIL: wasm_demo.wasm has no wasm magic"; exit 1; }
+          # #130: the canvas-resizable --pre-js reached the emitted module.
+          grep -q "labelleCanvasResizable" zig-out/web/wasm_demo.js \
+            || { echo "FAIL: wasm_demo.js lacks the labelleCanvasResizable pre-js"; exit 1; }
+          # #247: the page is example/wasm_shell.html, which fits the canvas,
+          # not emcc's stock shell (which never reads the flag). The property
+          # name survives emcc's HTML minifier; comments may not.
+          grep -q "labelleCanvasResizable" zig-out/web/wasm_demo.html \
+            || { echo "FAIL: wasm_demo.html is not example/wasm_shell.html"; exit 1; }
       # labelle-bgfx#163: the hook's emcc link (`backend.hook.zig` emLinkStep,
       # the code a generated game runs) must activate the emsdk DEPENDENCY
       # when it falls back to it and it is installed but not activated. The
@@ -614,6 +638,9 @@ jobs:
           [ -f "$pkg/.emscripten" ] || { echo "FAIL: $pkg.emscripten was not recreated"; exit 1; }
           head -c 4 zig-out/web/wasm_demo_hook.wasm | od -An -tx1 | tr -s ' ' | grep -q '00 61 73 6d' \
             || { echo "FAIL: wasm_demo_hook.wasm has no wasm magic"; exit 1; }
+          # #130: the hook's emLinkStep adds the canvas-resizable --pre-js.
+          grep -q "labelleCanvasResizable" zig-out/web/wasm_demo_hook.js \
+            || { echo "FAIL: wasm_demo_hook.js lacks the labelleCanvasResizable pre-js"; exit 1; }
       - name: Hook link on an activated dependency adds no activate step (#163)
         env:
           EMSDK: ''
@@ -627,6 +654,26 @@ jobs:
             echo "FAIL: the hook added an activate step for an already-activated emsdk"
             exit 1
           fi
+      # labelle-bgfx#267: the checks above only prove the files exist. The
+      # Debug page aborted at runtime (bx's memory tracking calls
+      # __builtin_return_address, which needs -sUSE_OFFSET_CONVERTER) and CI
+      # stayed green. Load both pages in headless Chromium (WebGL2 through
+      # SwiftShader) and fail on any page error or emscripten abort. Playwright
+      # goes to a temp prefix so the repo gets no package.json. ubuntu-latest
+      # is 26.04: Playwright 1.58.x has no browser build or deps list for it,
+      # 1.66.0 has both.
+      - name: Install headless Chromium (Playwright)
+        run: |
+          set -euo pipefail
+          npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" playwright@1.66.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps --only-shell chromium
+      - name: Load the wasm example pages headlessly (#267)
+        env:
+          NODE_PATH: ${{ runner.temp }}/pw/node_modules
+        run: |
+          set -euo pipefail
+          node test/wasm_page_smoke.js zig-out/web wasm_demo.html 10
+          node test/wasm_page_smoke.js zig-out/web wasm_demo_hook.html 10
 
   # A valid EMSDK is honoured and the emsdk Zig package is never activated
   # (labelle-bgfx#159). labelle-web 0.3's provider installs its own emsdk and
@@ -851,6 +898,18 @@ jobs:
         run: vulkaninfo --summary 2>/dev/null | grep -iE 'deviceName|driverName|apiVersion' || true
       - name: Cursor controls with a real GLFW window
         run: LABELLE_TEST_CURSOR_WINDOW=1 xvfb-run -a zig build test cursor-example-build --summary all
+      # A game material whose GLSL fails to compile must draw as a plain sprite,
+      # not abort with Fatal InvalidShader (#171). Only GL compiles on the render
+      # thread like this, and GL has no surfaceless path, so it runs in an
+      # invisible window under Xvfb on Mesa's software GL.
+      - name: Broken GLSL material degrades to a plain sprite (#171)
+        run: |
+          set +e
+          set -uo pipefail
+          out=$(LABELLE_BGFX_RENDERER=opengl xvfb-run -a zig build shader-material-probe 2>&1); rc=$?
+          echo "$out"
+          if [ "$rc" -ne 0 ]; then echo "FAIL: shader-material-probe (GL) exited non-zero ($rc)"; exit 1; fi
+          grep -q 'SHADER_MATERIAL_GL_FALLBACK_OK' <<< "$out" || { echo "FAIL: GL probe did not report OK"; exit 1; }
       - name: Run surfaceless probes with NO display server
         env:
           # Prove it's truly display-less: no X/Wayland available to fall back on.

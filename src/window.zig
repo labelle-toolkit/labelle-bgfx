@@ -17,6 +17,8 @@ const renderer_select = @import("renderer_select.zig");
 /// (labelle-bgfx#182). Reset on every successful init and after every
 /// shutdown; bumped after each per-frame `bgfx.frame()` in `endFrame`.
 const frame_counter = @import("frame_counter.zig");
+/// Socket-preview frame readback (labelle-bgfx#288), exposed as `preview_pbo`.
+const preview_readback = @import("preview_readback.zig");
 /// labelle-core, for the comptime window-contract conformance gate below.
 const core = @import("labelle-core");
 
@@ -38,8 +40,8 @@ const imgui = if (gui_enabled) struct {
     // The bridge's display-override setter. Zero `w`/`h` leave the bridge on its
     // own backbuffer stats; the `dpi` slot carries `displayScale()` so scripts
     // can size UI density-aware (labelle-bgfx#93). Every pinned bridge already
-    // exports this symbol (the sokol one consumed `dpi` from day one), so the
-    // call links against older labelle-imgui too — it just ignored the value.
+    // exports this symbol, so the call links against older labelle-imgui
+    // too — it just ignored the value.
     extern fn imgui_bridge_set_dims(w: i32, h: i32, dpi: f32) void;
 } else struct {};
 
@@ -80,7 +82,7 @@ const wasm_canvas_selector: [:0]const u8 = "#canvas";
 // Phase 3): `width`/`height`/`frameDuration`/`requestQuit` (required) plus the
 // loop-model `shouldQuit` and optional display/screenshot toggles. Fails the
 // build with a named-decl list if any required method is missing or misnamed —
-// the formal replacement for the prior raylib-dialect names. bgfx IS a loop
+// the formal replacement for the prior backend-specific names. bgfx IS a loop
 // backend: it declares `shouldQuit`, so `core.Window(@This()).ownsLoop()` is
 // true and the shared run-loop templates gate on it.
 comptime {
@@ -336,9 +338,7 @@ const android_nw = struct {
 /// the new surface — the best-supported explanation of the "stretched after
 /// resume + 180° flip" symptom (on-device confirmation pending). Polling
 /// the window each frame is the same reconcile the desktop path does through
-/// `getFramebufferSize`, and it is exactly how sokol_app handles Android
-/// rotation (`_sapp_android_update_dimensions` on every frame; its
-/// `onNativeWindowResized`/`onConfigurationChanged` callbacks are stubs).
+/// `getFramebufferSize`.
 ///
 /// Falls back to the cached dims when there is no window (between `TERM_WINDOW`
 /// and the next `INIT_WINDOW`, or before the first surface) or when the query
@@ -445,6 +445,9 @@ fn mainSwapChain(w: i32, h: i32) bgfx.SwapChain {
         .height = @intCast(h),
         .flags = 0,
         .formatColor = .Count,
+        // API 175 (labelle-bgfx#124): `.Count` leaves the color space to
+        // `formatColor` and the HDR10 flag, i.e. the platform default (sRGB).
+        .colorSpace = .Count,
         .formatDepthStencil = .Count,
         .depth = .{ .idx = std.math.maxInt(u16) },
         .numBackBuffers = 0,
@@ -549,6 +552,7 @@ fn initWindowWasm(w: i32, h: i32) void {
     if (!bgfx.init(&init)) return;
     if (!acceptInitRenderer(init.type)) return;
     gfx.shaderMaterialContextStarted();
+    gfx.gpuProfileContextStarted();
 
     bgfx.setViewClear(0, 0x0001 | 0x0002, clear_color, 1.0, 0);
     bgfx.setViewRect(0, 0, 0, @intCast(w), @intCast(h), 0.0, 1.0);
@@ -599,6 +603,7 @@ fn initWindowAndroid(w: i32, h: i32) void {
     }
     if (!acceptInitRenderer(init.type)) return;
     gfx.shaderMaterialContextStarted();
+    gfx.gpuProfileContextStarted();
 
     bgfx.setViewClear(0, 0x0001 | 0x0002, clear_color, 1.0, 0);
     bgfx.setViewRect(0, 0, 0, @intCast(w), @intCast(h), 0.0, 1.0);
@@ -768,6 +773,8 @@ fn initWindowDesktop(w: i32, h: i32, title: [:0]const u8) void {
     }
 
     gfx.shaderMaterialContextStarted();
+
+    gfx.gpuProfileContextStarted();
     bgfx.setViewClear(0, 0x0001 | 0x0002, clear_color, 1.0, 0);
     bgfx.setViewRect(0, 0, 0, @intCast(screen_w), @intCast(screen_h), 0.0, 1.0);
 
@@ -895,6 +902,8 @@ pub fn initHeadless(w: i32, h: i32) bool {
     }
 
     gfx.shaderMaterialContextStarted();
+
+    gfx.gpuProfileContextStarted();
 
     // Both init and the framebuffer succeeded — commit the window globals now.
     screen_w = w;
@@ -1189,7 +1198,6 @@ pub fn shouldQuit() bool {
 /// next `shouldQuit()` exits the loop — the engine keeps `quit()`
 /// backend-agnostic (it only flips `running`), so without this the bgfx loop
 /// only ever exited on the window's own close button and Exit did nothing.
-/// Mirrors the sokol backend's `sapp.requestQuit`.
 ///
 /// Every call also records the request (`quitRequested`). That is how the
 /// platform shells without a GLFW window see it: on Android the generated
@@ -1233,9 +1241,9 @@ pub fn setTargetFPS(fps: i32) void {
 // `--headless`). The generated desktop loop reads these via the helpers
 // here to: run the GLFW window unmapped (headless — see `initWindowDesktop`),
 // disable vsync so the loop runs flat-out (uncapped), and break after N
-// frames (ticks). Mirrors the sokol backend's `runHeadless` knobs, except
-// bgfx keeps the real GLFW/bgfx loop (it needs a native surface to render +
-// read the backbuffer for `--screenshot`), so "headless" here means an
+// frames (ticks). bgfx keeps the real GLFW/bgfx loop (it needs a native
+// surface to render + read the backbuffer for `--screenshot`), so
+// "headless" here means an
 // invisible window rather than a truly windowless run. libc `getenv` keeps
 // the helpers self-contained (Zig 0.16 dropped `std.posix.getenv`); on
 // Android these env vars are never set, so all three fold to their defaults.
@@ -1469,9 +1477,8 @@ pub fn captureFrameFor(after_sec: f32, fixed_dt_sec: f32) u64 {
 }
 
 // ── Frame timing ───────────────────────────────────────────────────────
-// bgfx has no built-in frame timer (unlike sokol's `sapp.frameDuration`),
-// so we measure the real frame period with a monotonic clock. The
-// generated frame loop derives `dt` from this so the sim is
+// bgfx has no built-in frame timer, so we measure the real frame period
+// with a monotonic clock. The generated frame loop derives `dt` from this so the sim is
 // frame-rate-INDEPENDENT. Previously the bgfx templates hardcoded
 // `dt = 0.016`, which tied game speed to the frame rate — vsync-off at
 // e.g. 300 FPS ran the sim ~3x too fast (workers walked too quickly).
@@ -1955,6 +1962,9 @@ var pending_screenshot_buf: [1024:0]u8 = undefined;
 var has_pending_screenshot: bool = false;
 
 pub fn endFrame() void {
+    // Read (and clear) the preview's capture request every frame, even when a
+    // `--screenshot` takes this frame's slot below.
+    const preview_capture = preview_readback.takeCaptureRequest();
     // Queue the backbuffer capture (if requested) BEFORE the frame swap so
     // bgfx fulfils it for THIS frame's content — the scene + imgui overlay
     // just submitted. Requesting after `bgfx.frame()` (a separate empty
@@ -1970,9 +1980,19 @@ pub fn endFrame() void {
         const invalid_fb = bgfx.FrameBufferHandle{ .idx = INVALID_HANDLE };
         bgfx.requestScreenShot(invalid_fb, &pending_screenshot_buf);
         has_pending_screenshot = false;
+    } else if (preview_capture and !isSurfaceless()) {
+        // Socket-preview frame capture (labelle-bgfx#288), the same queued
+        // request (its readback blocks the render thread when fulfilled).
+        // bgfx keeps ONE screenshot request per framebuffer per frame, so a
+        // user `--screenshot` above wins and the preview skips this frame.
+        // `bgfx_callback.screenShot` routes it to `preview_readback.onCapture`
+        // by its path instead of writing a file.
+        const invalid_fb = bgfx.FrameBufferHandle{ .idx = INVALID_HANDLE };
+        bgfx.requestScreenShot(invalid_fb, preview_readback.capture_path.ptr);
     }
     _ = bgfx.frame(0);
     gfx.shaderMaterialFrameEnd();
+    gfx.gpuProfileFrameEnd();
     // The real per-frame submit (every platform's game loop ends here). The
     // extra `bgfx.frame` pumps in `captureHeadless` are readback waits, not
     // presented frames, so they are deliberately not counted (#182).
@@ -1980,7 +2000,7 @@ pub fn endFrame() void {
 }
 
 /// Capture the current backbuffer to a file (labelle-cli#227 screenshot
-/// support, mirroring raylib/sokol's `window.takeScreenshot`).
+/// support, the same `window.takeScreenshot` labelle-wgpu exposes).
 ///
 /// bgfx has no synchronous readback: `requestScreenShot` queues a capture
 /// that bgfx fulfils on the NEXT `bgfx.frame()` by invoking the active
@@ -2012,6 +2032,25 @@ pub fn takeScreenshot(path: [:0]const u8) void {
     @memcpy(pending_screenshot_buf[0 .. path.len + 1], path[0 .. path.len + 1]);
     has_pending_screenshot = true;
 }
+
+/// Socket-preview frame readback (labelle-bgfx#288). The generated `main.zig`
+/// drives this exactly as it drives labelle-raylib's `window.preview_pbo`: it
+/// `attach`es the `engine.Preview` vtable when `LABELLE_PREVIEW` connects,
+/// calls `frame()` once per frame before `endFrame`, and `deinit`s on exit.
+/// The name is kept for that shared codegen; bgfx reads the backbuffer back
+/// through `requestScreenShot`, not a GL PBO. See `preview_readback.zig`.
+pub const preview_pbo = struct {
+    pub const PreviewPboVtable = preview_readback.PreviewPboVtable;
+    pub const attach = preview_readback.attach;
+    pub const deinit = preview_readback.deinit;
+
+    /// Publish the newest finished capture and ask for the next one, at the
+    /// current backbuffer size in pixels.
+    pub fn frame() void {
+        const fb = framebufferSize();
+        preview_readback.frame(fb[0], fb[1]);
+    }
+};
 
 pub fn clearBackground(r: u8, g: u8, b: u8, a: u8) void {
     clear_color = @as(u32, r) << 24 | @as(u32, g) << 16 | @as(u32, b) << 8 | @as(u32, a);
@@ -2301,8 +2340,8 @@ test "surfaceResetTarget: only a positive, CHANGED live size resets the backbuff
     // where the cache kept the old geometry and the compositor scaled it.
     try testing.expectEqual([2]i32{ 1200, 2000 }, surfaceResetTarget(.{ 1200, 2000 }, .{ 2000, 1200 }).?);
     // A 180° flip under sensorLandscape keeps WxH: nothing to reset — the
-    // compositor handles the transform, and a same-size reset is the one sokol
-    // warns produces display artefacts.
+    // compositor handles the transform, and a same-size reset is known to
+    // produce display artefacts.
     try testing.expect(surfaceResetTarget(.{ 2000, 1200 }, .{ 2000, 1200 }) == null);
     // `surfaceLost` zeroes the cache precisely so a surface restored at the
     // SAME size still binds once.

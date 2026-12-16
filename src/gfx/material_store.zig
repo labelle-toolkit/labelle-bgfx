@@ -53,10 +53,12 @@ pub fn Store(comptime Driver: type) type {
             sprite: u16,
             /// This material's own descriptor label, for diagnostics
             /// (labelle-bgfx#217): materials sharing a program keep theirs.
-            label: [32]u8 = @splat(0),
-            label_len: usize = 0,
+            /// Kept whole, however long (labelle-core sets no limit), so
+            /// `LABELLE_BGFX_MATERIAL_SKIP` matches the full name; only the
+            /// stats line truncates it for display (labelle-bgfx#221).
+            label: []u8 = &.{},
             pub fn labelSlice(i: *const Instance) []const u8 {
-                return i.label[0..i.label_len];
+                return i.label;
             }
         };
         const Slot = struct { generation: u32 = 0, instance: ?*Instance = null };
@@ -106,8 +108,8 @@ pub fn Store(comptime Driver: type) type {
             const program = try self.acquire(bytes, desc);
             errdefer self.release(program);
             instance.* = .{ .program = program, .blend = desc.blend, .rect = 0xffff, .sprite = 0xffff };
-            instance.label_len = @min(desc.label.len, instance.label.len);
-            @memcpy(instance.label[0..instance.label_len], desc.label[0..instance.label_len]);
+            instance.label = try self.allocator.dupe(u8, desc.label);
+            errdefer self.allocator.free(instance.label);
             errdefer self.releaseUniforms(instance);
             instance.rect = try self.driver.uniform("u_material_rect", .vec4, 1);
             instance.sprite = try self.driver.uniform("s_tex", null, 1);
@@ -235,6 +237,7 @@ pub fn Store(comptime Driver: type) type {
             self.slots[index - 1].instance = null;
             self.releaseUniforms(instance);
             self.release(instance.program);
+            self.allocator.free(instance.label);
             self.allocator.destroy(instance);
         }
         /// Texture pool slots are reusable. Clear borrowed bindings before an

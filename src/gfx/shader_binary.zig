@@ -1,4 +1,5 @@
-//! Checked reader for the shaderc v12 container used by the pinned bgfx.
+//! Checked reader for the shaderc v14 container used by the pinned bgfx
+//! (API 175). v12 (API 161) is still read, matching bgfx's own loader.
 //! Validate metadata before createShader: bgfx creates global uniforms while
 //! reading the container, so checking only after creation is too late.
 const std = @import("std");
@@ -21,7 +22,9 @@ pub fn read(bytes: []const u8) sm.Error!Reflection {
     if (bytes.len > 16 * 1024 * 1024) return error.InvalidShader;
     var r = Reader{ .bytes = bytes };
     const magic = try r.take(4);
-    if (!std.mem.eql(u8, magic, "FSH\x0c")) return error.InvalidShader;
+    if (!std.mem.eql(u8, magic[0..3], "FSH")) return error.InvalidShader;
+    const version = magic[3];
+    if (version != 12 and version != 14) return error.InvalidShader;
     _ = try r.take(8); // input/output varying hashes
     // v12 inserted two u32 raw-binding masks (srv, uav) between the varying
     // hashes and the uniform count — bgfx_p.h `readRawBindings`, called from
@@ -38,7 +41,9 @@ pub fn read(bytes: []const u8) sm.Error!Reflection {
         const name = try r.take(try r.int(u8));
         if (name.len == 0 or std.mem.indexOfScalar(u8, name, 0) != null) return error.InvalidShader;
         const kind = (try r.int(u8)) & 0x0f;
-        const num = try r.int(u8);
+        // v14 widened the uniform array count to u16 (bgfx_p.h
+        // `readUniformNum`); everything else in the entry is unchanged.
+        const num: u16 = if (version >= 14) try r.int(u16) else try r.int(u8);
         if (kind > 4 or (num == 0 and kind != 0 and kind != 1)) return error.InvalidShader;
         const register = try r.int(u16);
         _ = try r.take(6); // register count, texture info/format

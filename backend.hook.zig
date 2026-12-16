@@ -21,7 +21,7 @@
 //! dependency (`b.dependencyLazy("emsdk", .{})`, only without a valid EMSDK —
 //! assembler#823). bgfx creates its own
 //! WebGL2 context on the emscripten canvas (the canvas selector is handed to bgfx
-//! via `PlatformData.nwh` in src/window.zig), so — unlike raylib — there is no
+//! via `PlatformData.nwh` in src/window.zig), so there is no
 //! GLFW emulation and no asyncify; the flag set is WebGL2 + the GL proc-address
 //! helper + memory-growth/stack. The wasm bgfx artifact is the same
 //! `zbgfx.artifact("bgfx")` (the apotema/zbgfx fork compiles it for
@@ -41,13 +41,12 @@
 //!   * `resolve_target` — runs BEFORE any `b.dependency` and produces the android
 //!     `ResolvedTarget` from `-Demulator`/`-Dandroid_arch` + host arch,
 //!     reproducing the enum path's `header_android` target-resolution block. Names
-//!     no backend, so it matches sokol's android resolver exactly (design §4 — the
-//!     resolution logic is backend-agnostic).
+//!     no backend (design §4 — the resolution logic is backend-agnostic).
 //!   * `post_wire` — runs AFTER the generic module/artifact/system-lib wiring and
 //!     supplies the bgfx-Android NDK residual (design §2 residual (a), the
 //!     "non-declarative NDK ordering" the v1 manifest flagged): NDK sysroot
 //!     detection + `addLibraryPath(usr/lib/<triple>/<api>)` on the `.so` root +
-//!     `libc.txt` generation. Unlike sokol, the bgfx C++ TUs (bgfx/bx/bimg) are
+//!     `libc.txt` generation. The bgfx C++ TUs (bgfx/bx/bimg) are
 //!     NDK-sysroot-wired by the backend's OWN build.zig, so this hook does NOT
 //!     `addSystemIncludePath` on the `bgfx` artifact — the residual is only the
 //!     .so's per-API library path + libc.txt. The generic parts —
@@ -123,7 +122,7 @@ pub const ResolveContext = struct {
 /// PURE arch selection — the testable core of the android target resolution.
 /// `-Dandroid_arch` wins when set (arm64|x86_64); otherwise `-Demulator` picks the
 /// host-matching arch (arm64 on Apple Silicon, x86_64 on Intel); otherwise arm64.
-/// Backend-agnostic — identical to sokol's.
+/// Backend-agnostic.
 pub fn selectAndroidArch(
     host_arch: std.Target.Cpu.Arch,
     emulator_mode: bool,
@@ -191,18 +190,11 @@ pub const HookContext = struct {
     platform: Platform,
     ios_sdk_path: ?[]const u8,
     android_target_sdk: ?u32,
-    /// Editor-preview build (labelle-studio Play mode, wasm only): the wasm
-    /// arm keeps the `editor_*` exports alive in the emcc link. DEFAULTED so
-    /// generated build.zigs that omit the field (every non-preview build)
-    /// keep compiling; the assembler emits `.editor_preview = true` only on
-    /// an editor-preview generation (assembler ≥ 0.74.0). Mirrors
-    /// `manifest_v2.HookContext`.
-    editor_preview: bool = false,
     /// Threaded web build (labelle-web#24, wasm only): the wasm arm links with
-    /// Emscripten pthreads (`wasm_pthread_args`). DEFAULTED, like
-    /// `editor_preview`, so a generated build.zig that omits it (every
-    /// single-threaded build) keeps compiling; the assembler emits
-    /// `.wasm_threads = true` only on a threaded generation, which also gives
+    /// Emscripten pthreads (`wasm_pthread_args`). DEFAULTED so a generated
+    /// build.zig that omits it (every single-threaded build) keeps compiling;
+    /// the assembler emits `.wasm_threads = true` only on a threaded
+    /// generation, which also gives
     /// the target `atomics` + `bulk_memory` and marks every module
     /// `single_threaded = false` (emcc can't add those after compilation).
     wasm_threads: bool = false,
@@ -352,9 +344,9 @@ fn getAndroidNdkSysroot(b: *std.Build) ?[]const u8 {
 
 // ── wasm emcc residual — the emLinkStep reconstruction (labelle-bgfx#8) ─────
 //
-// Shipped (0.4.x, browser-verified); mirrors the proven raylib wasm hook. The
-// hook is std-only and cannot import the provider package, so — like raylib —
-// the emcc link step is reconstructed from ONLY `std.Build` + the emsdk
+// Shipped (0.4.x, browser-verified); same shape as labelle-wgpu's wasm hook.
+// The hook is std-only and cannot import the provider package, so the emcc
+// link step is reconstructed from ONLY `std.Build` + the emsdk
 // dependency: it locates `emcc` under the resolved emsdk (`emTool`) and shells
 // out with the web settings.
 //
@@ -363,15 +355,16 @@ fn getAndroidNdkSysroot(b: *std.Build) ?[]const u8 {
 // backend-agnostic memory-growth / stack-size / assertions gating.
 
 /// The C-stack bump the wasm build needs (Emscripten defaults to a 64 KB stack,
-/// which the engine's scene-load + atlas-decode path overflows). Mirrors raylib.
+/// which the engine's scene-load + atlas-decode path overflows). Same value as
+/// labelle-wgpu.
 pub const wasm_stack_size_arg = "-sSTACK_SIZE=524288";
 
-/// Allow the WASM heap to grow at runtime. Mirrors raylib.
+/// Allow the WASM heap to grow at runtime. Same as labelle-wgpu.
 pub const wasm_allow_memory_growth_arg = "-sALLOW_MEMORY_GROWTH=1";
 
 /// bgfx creates its OWN WebGL2 context against the emscripten canvas (the canvas
 /// selector is handed to bgfx via `PlatformData.nwh`, see src/window.zig's
-/// `initWindowWasm`), so — unlike raylib's web build — there is NO GLFW emulation
+/// `initWindowWasm`), so there is NO GLFW emulation
 /// and NO asyncify: the frame is driven by `emscripten_set_main_loop`. These force
 /// a WebGL2 context (bgfx's GL renderer prefers GLES3).
 pub const wasm_min_webgl_arg = "-sMIN_WEBGL_VERSION=2";
@@ -381,40 +374,24 @@ pub const wasm_max_webgl_arg = "-sMAX_WEBGL_VERSION=2";
 /// at link).
 pub const wasm_gl_get_proc_address_arg = "-sGL_ENABLE_GET_PROC_ADDRESS=1";
 
-/// Editor-preview exports (labelle-studio Play mode). `-sEXPORTED_FUNCTIONS`
-/// REPLACES emcc's default export list, so `_main` MUST be first — dropping it
-/// leaves the module without an entry point. `HEAPU8` in the runtime methods is
-/// required with ALLOW_MEMORY_GROWTH on emcc 4.x (the view is re-created after
-/// growth; without exporting it the editor's JS reads a detached buffer). Added
-/// ONLY when `editor_preview` is set: emcc hard-errors on exported symbols that
-/// don't exist ("wasm-ld: error: symbol exported via --export not found",
-/// verified on emcc 4.0.x), and the `editor_*` symbols only exist when the
-/// generated main binds `engine.editor_api` (an editor-preview generation,
-/// assembler ≥ 0.74.0 + templates/wasm.txt's `{{editor_*}}` holes).
-///
-/// Contract v1.1 appends `_editor_set_state` (the engine-side digest gains
-/// `"state"`); appended LAST so the v1.0 prefix stays stable.
-///
-/// Contract v1.2 appends `_editor_load_animation_def` (labelle-studio#24
-/// animation hot-reload; the animation analog of `_editor_load_scene`).
-/// Same append-last rule. ⚠ Because emcc hard-errors on listed symbols
-/// that don't exist, editor-preview builds on this labelle-bgfx version
-/// require a labelle-engine whose `editor_api` ships
-/// `editor_load_animation_def` (engine > 1.70.0). Non-preview builds are
-/// unaffected (the list is only added under `editor_preview`).
-///
-/// Contract v1.3 appends `_editor_reload_prefab` (labelle-studio#24
-/// prefab hot-reload: replace-or-insert the prefab registry entry so
-/// future spawns use the pushed source). Same append-last rule, same ⚠:
-/// editor-preview builds on this labelle-bgfx version require an engine
-/// whose `editor_api` ships `editor_reload_prefab` (engine > 1.71.0).
-pub const wasm_editor_exported_functions_arg =
-    "-sEXPORTED_FUNCTIONS=_main,_editor_alloc,_editor_free,_editor_pause,_editor_step," ++
-    "_editor_set_scene,_editor_load_scene,_editor_set_entity_position,_editor_pick," ++
-    "_editor_scene_digest,_editor_set_camera,_editor_release_camera,_editor_set_state," ++
-    "_editor_load_animation_def,_editor_reload_prefab";
-pub const wasm_editor_exported_runtime_methods_arg =
-    "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPU8";
+/// Tells the web page that this renderer follows canvas resizes (#130).
+/// `framebufferSize()` in src/window.zig reads the live drawing-buffer size
+/// every frame, so a page may size the buffer to the viewport ×
+/// `devicePixelRatio`. labelle-web's default shell fits the canvas only when
+/// it sees this flag; a fixed-viewport backend never sets it, so its pages
+/// keep the CSS-only scaling. The string key survives closure's property renaming.
+pub const wasm_canvas_resizable_pre_js = "Module['labelleCanvasResizable'] = true;\n";
+pub const wasm_canvas_resizable_pre_js_name = "labelle-canvas-resizable.pre.js";
+
+/// Add the `--pre-js` that sets `Module.labelleCanvasResizable` (#130) to an
+/// emcc link. Emscripten runs a pre-js inside game.js, before the wasm is
+/// instantiated, on the same `Module` object the page installed.
+pub fn addCanvasResizablePreJs(b: *std.Build, emcc: *std.Build.Step.Run) void {
+    const files = b.addWriteFiles();
+    const pre_js = files.add(wasm_canvas_resizable_pre_js_name, wasm_canvas_resizable_pre_js);
+    emcc.addArg("--pre-js");
+    emcc.addFileArg2(pre_js, .{});
+}
 
 /// Emscripten pthreads link args, added ONLY on a threaded build
 /// (`wasm_threads`, labelle-web#24). `-pthread` links the threaded runtime
@@ -507,25 +484,36 @@ pub fn emccOptArg(optimize: std.lang.Optimize, link_opt: WasmLinkOpt) []const u8
     };
 }
 
+/// Debug-only emcc link arg (labelle-bgfx#267). zbgfx builds bx with
+/// `BX_CONFIG_DEBUG=1` in Debug, which turns on `BX_CONFIG_MEMORY_TRACKING`:
+/// every bx/bgfx allocation (first one in `bgfx::init`) records a call stack
+/// through `bx::getCallStackFast` → `__builtin_return_address`. On emscripten
+/// that needs the offset converter, else the page aborts with
+/// "Cannot use convertFrameToPC ... without -sUSE_OFFSET_CONVERTER".
+/// Release builds compile bx with `BX_CONFIG_DEBUG=0` and do not need it.
+pub const wasm_debug_offset_converter_arg = "-sUSE_OFFSET_CONVERTER=1";
+
 /// The optimization + safety args `emLinkStep` passes, in link-line order.
-/// Debug: `<-O> -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=1`. Otherwise:
+/// Debug: `<-O> -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=1 -sUSE_OFFSET_CONVERTER=1`
+/// (the last for bx's Debug memory tracking, #267). Otherwise:
 /// `-sASSERTIONS=<1 for ReleaseSafe, else 0> <-O>`. Emscripten DEFAULTS
 /// assertions off in optimized (-O1+) builds, so keeping them for ReleaseSafe
 /// (a safety build) requires `-sASSERTIONS=1` EXPLICITLY; ReleaseFast/
 /// ReleaseSmall disable them. With `link_opt == .default` the args (and their
 /// order) are exactly the pre-#208 ones, so a production link line, and the
-/// zig cache key of its emcc step, is unchanged.
+/// zig cache key of its emcc step, is unchanged (Debug also gained the offset
+/// converter in #267).
 pub fn emccOptimizeArgs(optimize: std.lang.Optimize, link_opt: WasmLinkOpt) EmccOptimizeArgs {
     const o = emccOptArg(optimize, link_opt);
     return switch (optimize) {
-        .debug => .{ .buf = .{ o, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" }, .len = 3 },
-        .safe => .{ .buf = .{ "-sASSERTIONS=1", o, "" }, .len = 2 },
-        .fast, .small => .{ .buf = .{ "-sASSERTIONS=0", o, "" }, .len = 2 },
+        .debug => .{ .buf = .{ o, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", wasm_debug_offset_converter_arg }, .len = 4 },
+        .safe => .{ .buf = .{ "-sASSERTIONS=1", o, "", "" }, .len = 2 },
+        .fast, .small => .{ .buf = .{ "-sASSERTIONS=0", o, "", "" }, .len = 2 },
     };
 }
 
 pub const EmccOptimizeArgs = struct {
-    buf: [3][]const u8,
+    buf: [4][]const u8,
     len: usize,
     pub fn slice(self: *const EmccOptimizeArgs) []const []const u8 {
         return self.buf[0..self.len];
@@ -570,10 +558,6 @@ pub const EmLinkOptions = struct {
     /// external path, which never fetch the package, assembler#823); falling
     /// back to the dependency without one is a configure-time panic.
     emsdk: ?*std.Build.Dependency,
-    /// Editor-preview build: add the `editor_*` export args (see
-    /// `wasm_editor_exported_functions_arg`). Threaded from
-    /// `HookContext.editor_preview` by `post_wire`.
-    editor_preview: bool = false,
     /// Threaded build: add `wasm_pthread_args`. Threaded from
     /// `HookContext.wasm_threads` by `post_wire`.
     wasm_threads: bool = false,
@@ -612,7 +596,7 @@ const EmToolResolution = union(enum) {
     };
 };
 
-/// Pure decision behind `emTool`: prefer an external `EMSDK` (the studio's
+/// Pure decision behind `emTool`: prefer an external `EMSDK` (e.g. the CLI's
 /// managed emsdk, `~/.labelle/emsdk/<ver>/`, layout from cli#283) when it is set
 /// AND the tool actually exists at `<EMSDK>/upstream/emscripten/<tool>` on disk
 /// AND the emsdk is activated (`<EMSDK>/.emscripten` exists, #161) — the same
@@ -723,14 +707,40 @@ fn emccEnvironmentKey(key: []const u8) bool {
         if (std.mem.startsWith(u8, key, prefix)) return true;
     }
     for ([_][]const u8{
-        "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "COMSPEC",
-        "PATHEXT", "TMP", "TEMP", "TMPDIR", "LANG", "LD_LIBRARY_PATH",
-        "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "SOURCE_DATE_EPOCH",
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATHEXT",
+        "TMP",
+        "TEMP",
+        "TMPDIR",
+        "LANG",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_FALLBACK_LIBRARY_PATH",
+        "SOURCE_DATE_EPOCH",
     }) |name| {
         if (std.ascii.eqlIgnoreCase(key, name)) return true;
     }
     return false;
 }
+
+/// Show `run`'s stderr only if the emcc link fails (#167). The first emcc run
+/// on a fresh emsdk prints `shared:INFO: (Emscripten: Running sanity checks)`
+/// to stderr. Zig prints any stderr from a successful Run step under a
+/// `failed command:` header, so a green cold link looked like a failure.
+/// A Run step with captured stderr still prints it when the process fails.
+/// The capture lands next to the emcc outputs; installs of that directory
+/// exclude it with `emcc_stderr_basename`.
+pub fn quietEmccStderr(run: *std.Build.Step.Run) void {
+    _ = run.captureStdErr(.{ .basename = emcc_stderr_basename });
+}
+
+/// File name of the captured emcc stderr (#167). Not part of the web output.
+pub const emcc_stderr_basename = "emcc.stderr";
 
 /// The filesystem `emToolPath` probes in a real build (configure time).
 const BuildFs = struct {
@@ -740,11 +750,11 @@ const BuildFs = struct {
     }
 };
 
-/// Path to an emscripten tool (e.g. `emcc`). Prefers an external `EMSDK` (the
-/// studio's managed emsdk — labelle-studio#25 / assembler#535 Option A) when set
+/// Path to an emscripten tool (e.g. `emcc`). Prefers an external `EMSDK` (e.g.
+/// the CLI's managed emsdk — assembler#535 Option A) when set
 /// AND present on disk; otherwise resolves inside the emsdk build dependency via
 /// a forward-slash join (NOT `b.pathJoin`) so the emsdk-relative sub-path stays
-/// portable — mirrors raylib's hook. The dep stays the default source; env is an
+/// portable. The dep stays the default source; env is an
 /// override (no HookContext/EmLinkOptions ABI change — the dep is still passed in).
 /// Also returns the EM_CONFIG of whichever emsdk was chosen (#161), and on the
 /// dependency fallback the activate step the link must wait on, if any (#163).
@@ -808,7 +818,7 @@ fn depActivateStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.
 }
 
 /// Reconstruction of the emcc link step using only `std.Build` + the emsdk
-/// dependency (mirrors raylib's hook). Builds the `emcc` shell-out that links
+/// dependency (as labelle-wgpu's hook does). Builds the `emcc` shell-out that links
 /// `lib_main` + the `bgfx` archive into the `.html`/`.wasm`/`.js` module and
 /// installs them under `web/`. Returns the install step so the caller can wire it
 /// into `b.getInstallStep()` + the run step.
@@ -816,13 +826,14 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     // Pass emcc as a LazyPath via addFileArg so the emsdk path resolves lazily at
     // step-execution time — NOT eagerly at build-configuration time. `Run.create`
     // + `addFileArg` is the lazy-safe form; the step name "emcc" also hides the
-    // resolved path in the log. Mirrors raylib's hook.
+    // resolved path in the log. labelle-wgpu's hook does the same.
     const emcc = std.Build.Step.Run.create(b, "emcc");
     const em = emTool(b, options.emsdk, "emcc");
     emcc.addFileArg2(em.exe, .{});
     // Run under the SAME emsdk's `.emscripten` (#161): an inherited EM_CONFIG
     // naming another SDK would otherwise redirect this emcc's tools.
     pinEmConfig(emcc, em.em_config);
+    quietEmccStderr(emcc);
     // Dependency fallback, not yet activated (#163): activate it before emcc runs.
     // The activate step itself waits for `lib_main`, so it runs after every
     // compile the game needs, including any other package's own emsdk
@@ -845,25 +856,19 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     emcc.addArg(wasm_gl_get_proc_address_arg);
     emcc.addArg(wasm_allow_memory_growth_arg);
     emcc.addArg(wasm_stack_size_arg);
-    // Editor preview (labelle-studio Play mode): keep the `editor_*` exports
-    // + the ccall/cwrap/HEAPU8 runtime methods alive so the browser editor
-    // can drive the running game. Conditional — see the arg docs above for
-    // why unconditional emission would hard-fail every non-preview link.
-    if (options.editor_preview) {
-        emcc.addArg(wasm_editor_exported_functions_arg);
-        emcc.addArg(wasm_editor_exported_runtime_methods_arg);
-    }
     // Threaded web build (labelle-web#24): link Emscripten pthreads. The
     // objects already carry atomics + bulk_memory (the assembler set the
     // target features on a threaded generation); a single-threaded link
     // never sees these args.
     emcc.addArgs(pthreadArgs(options.wasm_threads));
+    // Let labelle-web's default shell fit the canvas to the screen (#130).
+    addCanvasResizablePreJs(b, emcc);
 
     // EVERY static lib reachable from the game's link graph (element 0 IS lib_main
     // itself): the game, bgfx/bx/bimg, AND any GUI bridge (bgfx_imgui_bridge +
     // its cimgui_clib) or plugin C libs the game links. Walking lib_backend would
     // catch only bgfx's subtree and leave siblings (e.g. the imgui bridge)
-    // undefined at link. Mirrors the sokol backend's emLinkStep.
+    // undefined at link.
     for (options.lib_main.getCompileDependencies(false)) |dep| {
         if (dep.kind == .lib) emcc.addArtifactArg2(dep, .{});
     }
@@ -875,6 +880,7 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
         .source_dir = out_file.dirname(),
         .install_dir = .prefix,
         .install_subdir = "web",
+        .exclude_extensions = &.{emcc_stderr_basename},
     });
     install.step.dependOn(&emcc.step);
     return install;
@@ -964,8 +970,8 @@ pub fn unifyLabelleAndroid(b: *std.Build, ctx: HookContext) void {
 /// NDK ordering). DESKTOP is empty (fully declarative — no residual). ANDROID adds
 /// the NDK per-API library path + libc.txt on the `.so` root (the generic parts —
 /// `linkLibrary`, `linkSystemLibrary`, `link_libc`, root `.pic` — are emitted
-/// declaratively by the assembler from the manifest, NOT here). Unlike sokol there
-/// is NO `addSystemIncludePath` on the artifact: the bgfx/bx/bimg C++ TUs are
+/// declaratively by the assembler from the manifest, NOT here). There is NO
+/// `addSystemIncludePath` on the artifact: the bgfx/bx/bimg C++ TUs are
 /// NDK-sysroot-wired by the backend's own build.zig. WASM does the Emscripten emcc
 /// link step + install/run wiring (labelle-bgfx#8). bgfx has no ios platform, so
 /// that arm is unreachable.
@@ -1000,12 +1006,11 @@ pub fn post_wire(b: *std.Build, ctx: HookContext) void {
                 .lib_main = ctx.root_artifact,
                 .lib_backend = bgfx_artifact,
                 .emsdk = emsdk,
-                .editor_preview = ctx.editor_preview,
                 .wasm_threads = ctx.wasm_threads,
                 .link_opt = link_opt,
             });
-            // `post_wire` is void, so it owns the install/run wiring (mirrors
-            // raylib's wasm arm).
+            // `post_wire` is void, so it owns the install/run wiring (same as
+            // labelle-wgpu's wasm arm).
             b.getInstallStep().dependOn(&install.step);
             const run_step = b.step("run", "Serve WASM build");
             run_step.dependOn(&install.step);
@@ -1025,7 +1030,7 @@ pub fn post_wire(b: *std.Build, ctx: HookContext) void {
 
             // Per-API NDK library path + libc.txt on the .so root. The bgfx
             // artifact's C++ TUs are already NDK-wired by the backend build.zig, so
-            // — unlike sokol — no `addSystemIncludePath` on the artifact here.
+            // no `addSystemIncludePath` on the artifact here.
             ctx.root_artifact.root_module.addLibraryPath(b.graph.cwdRelativePath(crt_dir));
             const libc_content = libcTxt(b.allocator, include_dir, sys_include_dir, crt_dir) catch @panic("OOM");
             const android_libc = b.addWriteFiles();
@@ -1172,44 +1177,17 @@ test "wasm emcc args: WebGL2 + proc-address + memory-growth + 512 KB stack (labe
     try testing.expectEqualStrings("-sGL_ENABLE_GET_PROC_ADDRESS=1", wasm_gl_get_proc_address_arg);
 }
 
-test "editor-preview exports: _main first (the flag REPLACES the default export list)" {
-    // Spike-proven: -sEXPORTED_FUNCTIONS replaces emcc's default exports, so a
-    // list without _main strips the entry point from the module.
-    try testing.expect(std.mem.startsWith(u8, wasm_editor_exported_functions_arg, "-sEXPORTED_FUNCTIONS=_main,"));
+test "wasm canvas-resizable pre-js: sets the flag labelle-web's shell reads (#130)" {
+    // labelle-web's loader reads exactly `Module.labelleCanvasResizable === true`.
+    try testing.expectEqualStrings("Module['labelleCanvasResizable'] = true;\n", wasm_canvas_resizable_pre_js);
+    try testing.expect(std.mem.endsWith(u8, wasm_canvas_resizable_pre_js_name, ".js"));
+    _ = &addCanvasResizablePreJs;
 }
 
-test "editor-preview exports: every editor_* contract symbol is in the list" {
-    // Contract v1.1: `_editor_set_state` joins the v1.0 set (appended last).
-    // Contract v1.2: `_editor_load_animation_def` (studio#24 animation
-    // hot-reload) joins, appended last again.
-    // Contract v1.3: `_editor_reload_prefab` (studio#24 prefab hot-reload)
-    // joins, appended last again.
-    const contract = [_][]const u8{
-        "_editor_alloc",               "_editor_free",
-        "_editor_pause",               "_editor_step",
-        "_editor_set_scene",           "_editor_load_scene",
-        "_editor_set_entity_position", "_editor_pick",
-        "_editor_scene_digest",        "_editor_set_camera",
-        "_editor_release_camera",      "_editor_set_state",
-        "_editor_load_animation_def",  "_editor_reload_prefab",
-    };
-    for (contract) |sym| {
-        try testing.expect(std.mem.indexOf(u8, wasm_editor_exported_functions_arg, sym) != null);
-    }
-    // ccall/cwrap for the JS driver; HEAPU8 required with ALLOW_MEMORY_GROWTH
-    // on emcc 4.x (view re-created after growth).
-    try testing.expectEqualStrings(
-        "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,HEAPU8",
-        wasm_editor_exported_runtime_methods_arg,
-    );
-}
-
-test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions literal still coerces" {
-    // Back-compat gate: generated build.zigs that predate the field (every
-    // non-preview build, and every build from an assembler < 0.74.0) omit
-    // `.editor_preview` — the default must be false in BOTH structs so those
-    // literals keep compiling and the exports stay off the link line (emcc
-    // errors on missing exported symbols otherwise).
+test "wasm_threads defaults OFF: a HookContext/EmLinkOptions literal without it still coerces" {
+    // Back-compat gate: generated build.zigs omit `.wasm_threads` on every
+    // single-threaded build — the default must be false in BOTH structs so
+    // those literals keep compiling.
     const ctx: HookContext = .{
         .manifest_version = HOOK_ABI_VERSION,
         .backend_dep = undefined,
@@ -1221,7 +1199,6 @@ test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions liter
         .ios_sdk_path = null,
         .android_target_sdk = null,
     };
-    try testing.expect(!ctx.editor_preview);
     try testing.expect(!ctx.wasm_threads);
     const opts: EmLinkOptions = .{
         .optimize = .debug,
@@ -1229,14 +1206,13 @@ test "editor-preview defaults OFF: a pre-preview HookContext/EmLinkOptions liter
         .lib_backend = undefined,
         .emsdk = undefined,
     };
-    try testing.expect(!opts.editor_preview);
     try testing.expect(!opts.wasm_threads);
 }
 
 test "wasm link opt: default keeps the pre-#208 production link args, in order" {
     const Case = struct { mode: std.lang.Optimize, want: []const []const u8 };
     const cases = [_]Case{
-        .{ .mode = .debug, .want = &.{ "-Og", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" } },
+        .{ .mode = .debug, .want = &.{ "-Og", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sUSE_OFFSET_CONVERTER=1" } },
         .{ .mode = .safe, .want = &.{ "-sASSERTIONS=1", "-O3" } },
         .{ .mode = .fast, .want = &.{ "-sASSERTIONS=0", "-O3" } },
         .{ .mode = .small, .want = &.{ "-sASSERTIONS=0", "-Oz" } },
@@ -1247,13 +1223,30 @@ test "wasm link opt: default keeps the pre-#208 production link args, in order" 
     }
 }
 
+test "wasm debug link enables the offset converter only in Debug (#267)" {
+    // bx's Debug memory tracking calls __builtin_return_address, which aborts
+    // at runtime on emscripten without -sUSE_OFFSET_CONVERTER.
+    try testing.expectEqualStrings("-sUSE_OFFSET_CONVERTER=1", wasm_debug_offset_converter_arg);
+    const has = struct {
+        fn f(args: []const []const u8) bool {
+            for (args) |a| if (std.mem.eql(u8, a, wasm_debug_offset_converter_arg)) return true;
+            return false;
+        }
+    }.f;
+    try testing.expect(has(emccOptimizeArgs(.debug, .default).slice()));
+    try testing.expect(has(emccOptimizeArgs(.debug, .O1).slice()));
+    try testing.expect(!has(emccOptimizeArgs(.safe, .default).slice()));
+    try testing.expect(!has(emccOptimizeArgs(.fast, .default).slice()));
+    try testing.expect(!has(emccOptimizeArgs(.small, .default).slice()));
+}
+
 test "wasm link opt: an explicit level changes only -O; safety flags follow the Zig mode" {
     // ReleaseSafe at O1 keeps assertions (the CI/preview profile).
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=1", "-O1" }), emccOptimizeArgs(.safe, .O1).slice());
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O1" }), emccOptimizeArgs(.fast, .O1).slice());
     // An explicit O3 on ReleaseSmall overrides the -Oz mapping.
     try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O3" }), emccOptimizeArgs(.small, .O3).slice());
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-O1", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" }), emccOptimizeArgs(.debug, .O1).slice());
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-O1", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sUSE_OFFSET_CONVERTER=1" }), emccOptimizeArgs(.debug, .O1).slice());
     inline for (@typeInfo(WasmLinkOpt).@"enum".field_names) |name| {
         const lvl = @field(WasmLinkOpt, name);
         if (lvl != .default) try testing.expectEqualStrings("-" ++ name, emccOptArg(.safe, lvl));
@@ -1326,7 +1319,7 @@ test "emToolPath: empty EMSDK → emsdk dependency (treated as unset)" {
 }
 
 test "emToolPath: EMSDK set + tool present on disk → managed absolute path" {
-    // Fake fs where only the managed emcc under the studio root (and its
+    // Fake fs where only the managed emcc under the EMSDK root (and its
     // activation marker) exist — mirrors the cli#283 layout
     // `<EMSDK>/upstream/emscripten/emcc` + `<EMSDK>/.emscripten`.
     const Fs = struct {

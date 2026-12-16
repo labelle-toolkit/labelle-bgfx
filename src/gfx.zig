@@ -64,7 +64,7 @@ pub const color = types.color;
 
 pub const setScreenSize = state.setScreenSize;
 // Toggle aspect-fit off around `screen_fill` layers so backdrops stretch to
-// the full framebuffer (no pillarbox stripes). Mirrors sokol/raylib.
+// the full framebuffer (no pillarbox stripes).
 pub const setApplyFit = state.setApplyFit;
 // Physical↔design coordinate conversion for HiDPI input mapping. The
 // camera's `framebufferToWorld` calls `screenToDesign` (guarded by
@@ -485,7 +485,7 @@ pub const getScreenHeight = state.getScreenHeight;
 // That is not a cosmetic gap. labelle-gfx's `GfxRenderer.framebufferSize`
 // (gfx#353/#362) keys on `@hasDecl(BackendImpl, "physicalWidth")` and
 // falls back to the design pair when it is absent — a legitimate fallback
-// for raylib/SDL, whose window IS their canvas, but silently wrong here:
+// for SDL, whose window IS its canvas, but silently wrong here:
 // it made `framebufferSize()` and `designSize()` return the same number,
 // a fit scale of exactly 1.0, and a letterbox of exactly zero on a
 // backend that letterboxes for real. Games deriving the letterbox got
@@ -620,6 +620,29 @@ test "compile probe: every pub fn of gfx/texture.zig is analysed" {
         };
         var p = try VideoPlayer(StubDecoder).init(undefined, .{}, 0);
         p.deinit();
+
+        // The same stub WITH plane output analyses the GPU-YUV branches,
+        // including the mid-clip move to the CPU path in `update`
+        // (labelle-bgfx#261), which the plane-less stub compiles out.
+        const StubPlanesDecoder = struct {
+            inner: StubDecoder = .{},
+            pub fn width(self: *@This()) u32 {
+                return self.inner.width();
+            }
+            pub fn height(self: *@This()) u32 {
+                return self.inner.height();
+            }
+            pub fn deinit(_: *@This()) void {}
+            pub fn decodeFrame(_: *@This(), _: []u8) ?f64 {
+                return null;
+            }
+            pub fn decodeFramePlanes(_: *@This(), _: []u8, _: []u8, _: []u8) ?f64 {
+                return null;
+            }
+        };
+        var pp = try VideoPlayer(StubPlanesDecoder).init(undefined, .{}, 0);
+        pp.update(0);
+        pp.deinit();
     }
 }
 
@@ -670,6 +693,12 @@ pub const shaderMaterialSupported = shader_materials.supported;
 pub const shaderMaterialContextStarted = shader_materials.contextStarted;
 pub const shaderMaterialFrameEnd = shader_materials.frameEnd;
 
+// GPU time for `--profile` (labelle-bgfx#217): bgfx's profiler, read after
+// each presented frame. Render-thread-only, like the shader materials.
+const gpu_profile = @import("gfx/gpu_profile.zig");
+pub const gpuProfileContextStarted = gpu_profile.contextStarted;
+pub const gpuProfileFrameEnd = gpu_profile.frameEnd;
+
 test "compile probe: generic shader material GPU paths" {
     var never = false;
     _ = &never;
@@ -690,8 +719,8 @@ test "compile probe: generic shader material GPU paths" {
 // indistinguishable from one with no design/physical distinction at all.
 // labelle-gfx's `GfxRenderer.framebufferSize` keys on
 // `@hasDecl(BackendImpl, "physicalWidth")` and falls back to the design
-// pair when absent. That fallback is correct for raylib/SDL, whose window
-// IS their canvas; here it silently made `framebufferSize()` equal
+// pair when absent. That fallback is correct for SDL, whose window
+// IS its canvas; here it silently made `framebufferSize()` equal
 // `designSize()`, a fit scale of exactly 1.0, and a letterbox of exactly
 // zero on a backend that letterboxes for real.
 //

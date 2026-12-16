@@ -163,8 +163,8 @@ var web_touch_state: web_touch.State = .{};
 
 // ── Android analog gamepad state (#310 Stage 4 / #250) ──────────────
 //
-// The shared `android_gamepad` module (`../android_gamepad`, also used by the
-// sokol backend) owns the per-device button/axis state: the Android-keycode →
+// The shared `android_gamepad` module (labelle-android-gamepad) owns the
+// per-device button/axis state: the Android-keycode →
 // canonical `GamepadButton`/`GamepadAxis` mapping, the device-name axis-routing
 // quirk table, and the mutex-guarded device table. The bgfx NativeActivity
 // shell (`android_app.zig`) feeds it raw `AInputEvent` key/motion data; the
@@ -232,7 +232,7 @@ comptime {
 // Controller / 8BitDo raw-HID) that GLFW — the toolkit bgfx uses for windowing —
 // cannot. When false (`.gamepad = .none` opt-out) the `sdl_gamepad` module is
 // NOT in the build graph, so we must not `@import` it, and the desktop getters
-// fall back to the GLFW path (#315). Mirrors raylib/sokol's input.zig.
+// fall back to the GLFW path (#315). labelle-wgpu's input.zig gates the same way.
 const gamepad_enabled = @import("build_options").gamepad_enabled;
 // When true, the imgui bridge artifact is linked into the final game exe and
 // its `imgui_bridge_mouse_*` externs are defined, so `newFrame` forwards the
@@ -334,6 +334,13 @@ var touch_active: bool = false;
 var touch_x: f32 = 0;
 var touch_y: f32 = 0;
 var touch_id: u64 = 0;
+// A mouse or stylus hovering over the window with no button down (#249). It
+// moves `touch_x`/`touch_y` (so the mouse position) but is not a touch.
+var hover_active: bool = false;
+// The hover position, applied to `touch_x`/`touch_y` by `newFrame` so a
+// release still pending for this frame keeps its lift position.
+var hover_x: f32 = 0;
+var hover_y: f32 = 0;
 var pointer_down: bool = false;
 // Previous-frame down state so `newFrame` can derive press/release edges
 // for mouse button 0 from the raw down signal the glue pushes.
@@ -785,6 +792,10 @@ pub fn newFrame() void {
         // The glue updates `pointer_down`/`touch_*` asynchronously between
         // frames; derive this-frame press/release edges and mirror the
         // pointer position into the mouse fields the engine already reads.
+        if (gui_pointer.hoverMovesPointer(pointer_down, pointer_down_prev, hover_active)) {
+            touch_x = hover_x;
+            touch_y = hover_y;
+        }
         mouse_x = touch_x;
         mouse_y = touch_y;
         if (pointer_down and !pointer_down_prev) mouse_pressed[0] = true;
@@ -792,7 +803,7 @@ pub fn newFrame() void {
         mouse_down[0] = pointer_down;
         // ImGui loses the pointer from the frame after a release, so it stops
         // hovering the lift point (#202); the engine's mouse fields keep it.
-        const gui_pos = gui_pointer.touchPos(pointer_down, pointer_down_prev, mouse_x, mouse_y);
+        const gui_pos = gui_pointer.pointerPos(pointer_down, pointer_down_prev, hover_active, mouse_x, mouse_y);
         pointer_down_prev = pointer_down;
 
         // Forward the touch pointer to Dear ImGui as mouse pos + button 0.
@@ -1099,6 +1110,23 @@ pub fn setTouchPointer(index: u32, x: f32, y: f32, id: i32) void {
     touch_y = y;
     touch_id = @intCast(id);
     touch_active = true;
+    hover_active = false;
+}
+
+/// Move the pointer for a hovering mouse or stylus (motion HOVER_ENTER /
+/// HOVER_MOVE, #249). Position only: no touch becomes active, the multi-touch
+/// set and the button state stay as they are.
+/// `newFrame` applies it, after any release still pending for the frame.
+pub fn setHoverPointer(x: f32, y: f32) void {
+    hover_x = x;
+    hover_y = y;
+    hover_active = true;
+}
+
+/// The hovering mouse or stylus left the window (motion HOVER_EXIT). The
+/// position stays where it was; ImGui is told the pointer is gone.
+pub fn clearHover() void {
+    hover_active = false;
 }
 
 /// Set whether a finger is currently down (drives mouse button 0).
@@ -1183,8 +1211,8 @@ pub fn applyGamepadMotion(device_id: i32, axes: [agp.FORWARDED_AXIS_COUNT]f32) v
 //
 // DESKTOP (GLFW): a controller is readable as a "gamepad" only when its GUID
 // has an SDL gamecontroller mapping (`glfw.getGamepadState`). We translate the
-// engine's canonical raylib-compatible numbering — buttons [0,17], axes [0,5]
-// (LX, LY, RX, RY, LT, RT), matching `android_gamepad` + the raylib/sdl
+// engine's canonical numbering — buttons [0,17], axes [0,5]
+// (LX, LY, RX, RY, LT, RT), matching `android_gamepad` + the sdl
 // backends — to GLFW's standard layout. The two "trigger-as-button" canonical
 // codes (LEFT/RIGHT_TRIGGER_2) are derived from the analog trigger axes.
 //

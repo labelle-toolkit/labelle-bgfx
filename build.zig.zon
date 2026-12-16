@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x9cd73c2cb5d6d1eb,
     .name = .labelle_bgfx,
-    .version = "0.45.0",
+    .version = "0.53.0",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // Browser persistent storage (IndexedDB bridge), wasm-only (lazy).
@@ -49,19 +49,36 @@
         // sits with the rest of the toolkit and so upstreaming is a normal PR;
         // the Codeberg copy is stale and should not be repinned.
         // #188: released generic Vulkan pre-rotation; all three consumers use this pin.
-        // v0.13.0 is v0.12.3 ported to Zig 0.17.1 (same bgfx API 161 vendor).
+        // v0.13.0 was v0.12.3 ported to Zig 0.17.1 (same bgfx API 161 vendor).
+        //
+        // Upstream sync (labelle-bgfx#124, epic #243): the fork is rebuilt as
+        // upstream cyberegoorg/zbgfx 4ad90f0 (bgfx API 175, shaderc container
+        // v14) plus a thin patch series on branch `sync/upstream-4ad90f0`
+        // (labelle-toolkit/zbgfx#16): screen_shot `_format` (now f3ebb47),
+        // x86 SSE4.2, `-Dvideo` gate, wasm32-emscripten, Vulkan `_init.reset`
+        // at init, #188 Vulkan pre-rotation + upright readback, and bx's
+        // posix_spawn addchdir call gated to Android API 34+. Upstream
+        // already carries the ASTC table, the bx/bimg fixes and Zig 0.17.
         // labelle-imgui's `bridges/bgfx` must pin the SAME url + hash (its
         // `tools/check_pins.py` enforces it).
+        //
+        // labelle-bgfx#171 (epic #240): + labelle-toolkit/zbgfx#15 (opt-in non-fatal
+        // GL compile errors and bgfx::getProgramStatus), merged to fork main as cfa11dd.
+        //
+        // labelle-bgfx#274 (epic #275): repinned to fork main 99020e4 for
+        // labelle-toolkit/zbgfx#17 (fork CI runs `zig build test`) and #18 (#185
+        // follow-ups: a missing sRGB surface format falls back to linear with a
+        // warning; surface-format queries are heap-allocated and handle VK_INCOMPLETE).
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/refs/tags/v0.13.0.tar.gz",
-            .hash = "zbgfx-0.13.0-Sm4IxAJXDQcDwnM2AIuhGSVZVenOKlymA3LhRLRpGa6G",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/99020e4ff45fec4465e4349103b47a17dec9b1a7.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxMkoNQdS5N9rh_T_pm7i3JBGF4NOqjnchhl9IJDX",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
             .hash = "zglfw-0.10.0-dev-zgVDNKO8IQAbkQrglgCNknVxpoBaT_vIk3j6UQw4m2es",
         },
-        // Shared Android gamepad source (#310 Stage 4). In-tree sub-package
-        // shared with the sokol backend: the per-device STATE machine
+        // Shared Android gamepad source (#310 Stage 4), the
+        // labelle-android-gamepad package: the per-device STATE machine
         // (`android_gamepad_state.zig`, #250) as the `android_gamepad` module,
         // plus the InputManager JNI DETECTION glue (`android_gamepad_jni.c`,
         // #248) reached via `dep.path(...)` and compiled into `input` on
@@ -100,9 +117,9 @@
             .url = "https://github.com/labelle-toolkit/labelle-android/archive/refs/tags/v0.8.0.tar.gz",
             .hash = "labelle_android-0.8.0-sErgQhi0EgDd7eKgtY4JtslNMp-_GcSAp8mb9z_l2lJL",
         },
-        // Shared windowless-SDL desktop gamepad source (core#28). In-tree
-        // sub-package shared with the raylib and sokol desktop backends via a
-        // relative path. On desktop targets, bgfx's `input` routes the gamepad
+        // Shared windowless-SDL desktop gamepad source (core#28): the
+        // labelle-sdl-gamepad package, URL-pinned here at the same version
+        // labelle-wgpu pins. On desktop targets, bgfx's `input` routes the gamepad
         // getters through this SDL HIDAPI source (so Switch-mode pads read)
         // instead of GLFW. The assembler stages it under .labelle/deps/ only
         // when `.gamepad = .auto`; off Android/desktop-disabled nothing here is
@@ -132,11 +149,13 @@
         // which `programs.materialBlendState` switches on. Older cores do not
         // compile. For local integration against a working copy of core, prefer
         // `-Dcore-source=/path/to/labelle-core/src/root.zig`.
-        // PINNED TO v3.0.0, the first core release for Zig 0.17.1 (2.x does not
-        // build on 0.17).
+        // PINNED TO v3.1.0: v3.0.0 was the first core release for Zig 0.17.1
+        // (2.x does not build on 0.17), and v3.1.0 adds `core.android`, whose
+        // input-event listeners `src/android_input_event.zig` dispatches to
+        // (labelle-bgfx#293).
         .labelle_core = .{
-            .url = "https://github.com/labelle-toolkit/labelle-core/archive/refs/tags/v3.0.0.tar.gz",
-            .hash = "labelle_core-3.0.0-OauRcEe0BwC1BFH2V78iHixmFD8WIoyqWA_-DlkjsXIO",
+            .url = "https://github.com/labelle-toolkit/labelle-core/archive/refs/tags/v3.1.0.tar.gz",
+            .hash = "labelle_core-3.1.0-OauRcOTkBwBaPwX7tx47YlByUCmMHCczw6C7FSErvkpG",
         },
         // Shared audio engine (pluggable-backends RFC, Phase 2). The bgfx
         // backend's `src/audio.zig` collapses its duplicated WAV decode + PCM
@@ -153,9 +172,7 @@
         // Emscripten SDK (bgfx-wasm epic labelle-bgfx#8). Provides `emcc` (the
         // WASM link step in `backend.hook.zig`'s wasm `post_wire`) and the
         // emscripten sysroot headers the stb_image C compile needs (Zig ships no
-        // libc headers for wasm32-emscripten). Same pin the sokol + raylib
-        // backends use — copied verbatim from labelle-raylib's build.zig.zon so
-        // all three web backends resolve one shared emsdk. Only fetched on a wasm
+        // libc headers for wasm32-emscripten). Only fetched on a wasm
         // build (`b.lazyDependency`); desktop/android never pull it, and nor
         // does a wasm build with a valid `EMSDK` set (labelle-bgfx#159, see
         // emsdk_source.zig): that build takes the sysroot + emcc from EMSDK.
@@ -187,6 +204,8 @@
         "emsdk_source.zig",
         // Imported by build.zig: SDL2 link + missing-SDL2 message (cli#471 S2).
         "sdl2_link.zig",
+        // Imported by build.zig: when LABELLE_SDL2_LIB is honoured.
+        "sdl2_env.zig",
         "build_fragments",
         "templates",
         // Build inputs:
