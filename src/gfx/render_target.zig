@@ -81,7 +81,7 @@ const POSTFX_VIEW_BASE: u16 = 224;
 /// — with a single shared view, the last camera's rect won. See the
 /// "Per-camera viewport views" section below.
 const CAMERA_VIEW_BASE: u16 = 192;
-const CAMERA_VIEW_MAX: u16 = POSTFX_VIEW_BASE - 1; // 32 segment views per frame
+const CAMERA_VIEW_MAX: u16 = POSTFX_VIEW_BASE - 1; // 32 ids; usable segments = CAMERA_SEGMENT_CAP (foreign ids excluded)
 /// Persistent render-target views live BELOW the camera band.
 const RT_VIEW_MAX: u16 = CAMERA_VIEW_BASE - 1; // 191 concurrent RTs — ample
 
@@ -96,8 +96,11 @@ const RT_VIEW_MAX: u16 = CAMERA_VIEW_BASE - 1; // 191 concurrent RTs — ample
 //       .. MAX_VIEW         (255)  per-frame post-fx passes (`allocPostFxView`)
 //
 // FOREIGN view ids: ids that another allocator — outside this file, possibly
-// outside this repo — submits into without asking this backend. Every
-// allocator here must skip them. Today there is exactly one:
+// outside this repo — submits into without asking this backend. No allocator
+// here may hand them out: the camera band skips them at runtime
+// (`nextCameraView`), and the RT / post-fx bands cannot reach them because a
+// comptime check rejects a foreign id inside those bands. Today there is
+// exactly one:
 //
 //   IMGUI_VIEW (200)  the Dear ImGui overlay. The labelle-imgui bridge submits
 //                     on a HARDCODED view 200 (see `UNBOUND_VIEW` in
@@ -107,10 +110,12 @@ const RT_VIEW_MAX: u16 = CAMERA_VIEW_BASE - 1; // 191 concurrent RTs — ample
 //                     segment of a frame would land on it and two unrelated
 //                     renderers would fight over its framebuffer/rect/clear.
 //
-// The id stays in the camera band's slot of `sequenceViews`, which is also
-// where imgui wants to run: after the primary and the camera segments handed
-// out before it. Moving it (or having the bridge ask this backend for an id)
-// is a cross-repo change tracked on #63; until then, this list is the record.
+// The id stays in the camera band's slot of `sequenceViews` (ascending), so
+// imgui runs after the primary and after camera segments 192..199. With 9 or
+// more segments in a frame, segments 201..223 are sequenced AFTER imgui and
+// draw over the overlay. Moving imgui past the band (or having the bridge ask
+// this backend for an id) is a cross-repo change tracked on #63; until then,
+// this list is the record.
 
 /// The Dear ImGui overlay view, hardcoded in the labelle-imgui bridge. Never
 /// handed out by any allocator in this file.
@@ -250,8 +255,9 @@ var camera_seg_scissored: bool = false;
 /// zero-area camera viewport, review r3) — kept distinct from a normal rect so
 /// consecutive degenerate viewports collapse into one band view.
 var camera_seg_empty: bool = false;
-/// Warn once per process when a frame overflows the 32-segment band (the
-/// overflow segments share the last view — degraded rects, never a crash).
+/// Warn once per process when a frame overflows the band's
+/// `CAMERA_SEGMENT_CAP` segments (the overflow segments share the last view —
+/// degraded rects, never a crash).
 var camera_band_overflow_warned: bool = false;
 
 /// The framebuffer that STANDS IN for the backbuffer on this run: INVALID means
@@ -369,8 +375,8 @@ fn nextCameraView() u16 {
 fn guardForeignView(v: u16) void {
     if (isForeignView(v)) {
         std.log.err(
-            "bgfx: camera segment was about to use foreign view {d} (IMGUI_VIEW={d}) — view-id partition broken (labelle-bgfx#63)",
-            .{ v, IMGUI_VIEW },
+            "bgfx: camera segment was about to use foreign view {d} (FOREIGN_VIEWS={any}) — view-id partition broken (labelle-bgfx#63)",
+            .{ v, FOREIGN_VIEWS },
         );
         std.debug.assert(false);
     }
