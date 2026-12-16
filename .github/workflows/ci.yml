@@ -31,6 +31,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,7 +56,7 @@ jobs:
   sdl2-missing-windows:
     name: missing-SDL2 message (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -86,7 +87,7 @@ jobs:
   build-test:
     name: bgfx backend build + test (macOS)
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -215,7 +216,7 @@ jobs:
     name: bgfx-android example — .so cross-build + host scene-load smoke
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 15
     env:
       # Pair the Zig 0.17.1 CLI tag with its released assembler. The former
       # v0.109.0 assembler used the removed std.Build.args API.
@@ -555,7 +556,7 @@ jobs:
   wasm-example:
     name: wasm/WebGL example builds (emcc)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -691,7 +692,7 @@ jobs:
   wasm-example-external-emsdk:
     name: wasm example with an external EMSDK (no zig-pkg emsdk install)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     env:
       EXT_EMSDK_VERSION: 4.0.9
     steps:
@@ -861,7 +862,7 @@ jobs:
     name: surfaceless probes (display-less, lavapipe)
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
