@@ -2506,10 +2506,10 @@ test "desktop cursor visibility changes GLFW mode without locking the pointer" {
     try std.testing.expect(setCursorVisible(true));
     try std.testing.expectEqual(glfw.Cursor.Mode.normal, try win.getInputMode(.cursor));
     defer clearCursorImage();
-    try std.testing.expect(setCursorImage(2, 2, &([_]u8{255} ** 16), 0, 0));
+    try std.testing.expect(setCursorImage(2, 2, &@as([16]u8, @splat(255)), 0, 0));
     const first = native_cursor.?;
     try std.testing.expect(!setCursorImage(2, 2, &.{255}, 0, 0));
-    try std.testing.expect(!setCursorImage(2, 2, &([_]u8{255} ** 16), 2, 0));
+    try std.testing.expect(!setCursorImage(2, 2, &@as([16]u8, @splat(255)), 2, 0));
     try std.testing.expectEqual(first, native_cursor.?);
     try std.testing.expect(setCursorImage(1, 1, &.{ 0, 0, 0, 255 }, 0, 0));
     clearCursorImage();
