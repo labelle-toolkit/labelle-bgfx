@@ -247,10 +247,13 @@ fn nextSlot(now_ns: i128) i128 {
     return last + min_capture_interval_ns;
 }
 
-/// True when enough time has passed since the last capture request. A clock
-/// that went backwards (0 from a failed clock read, say) allows a capture
-/// rather than stopping the preview.
+/// True when enough time has passed since the last capture request. A failed
+/// clock read (`monotonicNs` returns 0) or a clock that went backwards allows
+/// a capture rather than stopping the preview: with a clock stuck at 0 every
+/// frame would otherwise see `elapsed == 0` and the preview would freeze on
+/// its first frame. Such a clock loses the throttle, not the preview.
 fn throttleAllows(now_ns: i128) bool {
+    if (now_ns <= 0) return true;
     const last = last_request_ns orelse return true;
     const elapsed = now_ns - last;
     return elapsed < 0 or elapsed >= min_capture_interval_ns;
@@ -368,6 +371,7 @@ pub fn deinit() void {
     stream_h = 0;
     capture_wanted = false;
     last_request_ns = null;
+    unsupported_reported.store(false, .monotonic);
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -617,6 +621,26 @@ test "a resize asks for a capture at once, and a clock that goes back does not s
     try testing.expect(takeCaptureRequest());
     frame(3, 2, 0); // clock read failed (0): still captures
     try testing.expect(takeCaptureRequest());
+}
+
+test "a clock stuck at 0 does not freeze the preview on its first frame (#291)" {
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    var i: u32 = 0;
+    while (i < 5) : (i += 1) {
+        frame(2, 2, 0); // monotonicNs() failed on every frame
+        try testing.expect(takeCaptureRequest());
+    }
+}
+
+test "deinit re-arms the unsupported-format warning (#291)" {
+    unsupported_reported.store(false, .monotonic);
+    try testing.expect(noteUnsupportedFormat());
+    deinit();
+    try testing.expect(noteUnsupportedFormat());
+    deinit();
 }
 
 test "onCapture converts into staging and swaps it in; a failed conversion keeps the last frame (#291)" {
