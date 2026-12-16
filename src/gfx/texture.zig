@@ -21,8 +21,8 @@ const Material = core.backend_contract.Material;
 // array parameters in Bionic's stdlib.h on the Android NDK 27 sysroot —
 // see Flying-Platform/flying-platform-labelle#450. Macro-replacing
 // `_Nonnull` / `_Nullable` to nothing makes the preprocessor strip them
-// before translate-c sees the declarations. The stb_truetype include is
-// left out — bgfx has its own bitmap font.
+// before translate-c sees the declarations. The same shim also carries
+// stb_truetype, which `font.zig` uses to bake TTF fonts.
 //
 // Zig 0.17 removed `@cImport`: the header is translated by the build
 // (`addStbBindings` in build.zig) and arrives as the `stb_c` module.

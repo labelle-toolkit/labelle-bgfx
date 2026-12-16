@@ -117,9 +117,9 @@
             .url = "https://github.com/labelle-toolkit/labelle-android/archive/refs/tags/v0.8.0.tar.gz",
             .hash = "labelle_android-0.8.0-sErgQhi0EgDd7eKgtY4JtslNMp-_GcSAp8mb9z_l2lJL",
         },
-        // Shared windowless-SDL desktop gamepad source (core#28). In-tree
-        // sub-package shared with the raylib desktop backend via a
-        // relative path. On desktop targets, bgfx's `input` routes the gamepad
+        // Shared windowless-SDL desktop gamepad source (core#28): the
+        // labelle-sdl-gamepad package, URL-pinned here at the same version
+        // the raylib desktop backend pins. On desktop targets, bgfx's `input` routes the gamepad
         // getters through this SDL HIDAPI source (so Switch-mode pads read)
         // instead of GLFW. The assembler stages it under .labelle/deps/ only
         // when `.gamepad = .auto`; off Android/desktop-disabled nothing here is
