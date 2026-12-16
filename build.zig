@@ -1116,6 +1116,21 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&frame_counter_run.step);
     b.step("test-frame-counter", "Test the labelle_bgfx_frames_presented counter (#182)").dependOn(&frame_counter_run.step);
 
+    // ── Unit tests for the socket-preview frame readback (#288) ──
+    // `src/preview_readback.zig` is pure Zig (no bgfx import): the capture
+    // conversion and the attach/frame/capture/publish state machine run on
+    // the host against a fake `engine.Preview` vtable.
+    const preview_readback_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/preview_readback.zig"),
+            .target = host_target,
+            .optimize = optimize,
+        }),
+    });
+    const preview_readback_run = b.addRunArtifact(preview_readback_tests);
+    test_step.dependOn(&preview_readback_run.step);
+    b.step("test-preview-readback", "Test the socket-preview frame readback (#288)").dependOn(&preview_readback_run.step);
+
     // ── Unit tests for browser touch-identifier keys (#187) ──
     // `src/touch_key.zig` is pure Zig; input.zig only reaches it on wasm, so
     // test it as its own root on the host rather than through input.zig.

@@ -50,6 +50,8 @@ const bgfx = zbgfx.bgfx;
 
 const log = std.log.scoped(.bgfx);
 const shader_cache = @import("shader_cache.zig");
+/// Socket-preview captures arrive through `screenShot` too (labelle-bgfx#288).
+const preview_readback = @import("preview_readback.zig");
 
 // ── C ABI: bgfx_callback_interface_t / bgfx_callback_vtbl_t ────────────
 //
@@ -364,10 +366,25 @@ fn screenShot(
     size: u32,
     yflip: bool,
 ) callconv(.c) void {
-    _ = .{ _this, size };
-    const swap = needsChannelSwap(format);
+    _ = _this;
     const src: [*]const u8 = @ptrCast(data orelse return);
     if (width == 0 or height == 0) return;
+
+    // A socket-preview capture (labelle-bgfx#288), not a file: hand the pixels
+    // to the preview readback, which converts them for the engine's frame
+    // stream. Only the 8-bit formats bgfx reads backbuffers back as are
+    // understood; anything else is dropped rather than misread.
+    if (preview_readback.isCaptureRequest(std.mem.span(file_path))) {
+        const order: preview_readback.ChannelOrder = switch (format) {
+            .RGBA8 => .rgba,
+            .BGRA8 => .bgra,
+            else => return,
+        };
+        preview_readback.onCapture(width, height, pitch, order, src[0..size], yflip);
+        return;
+    }
+
+    const swap = needsChannelSwap(format);
 
     // Append the extension only when the caller has not already supplied it. A path too long for the
     // buffer is reported rather than silently truncated into a wrong filename.

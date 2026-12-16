@@ -145,6 +145,13 @@
                 .{ .name = "gamepad_hidapi", .value = .gamepad_hidapi },
             },
             .package = .binary,
+            // Socket-preview frame readback (labelle-bgfx#288): `window.zig`
+            // exposes `preview_pbo` (attach / frame / deinit), so the assembler
+            // fills this template's `{{preview_readback}}` hole and wires
+            // `LABELLE_PREVIEW` frames into labelle-gui. Assemblers that predate
+            // the field skip it (the manifest parses with unknown fields
+            // ignored) and leave the hole empty.
+            .preview_readback = .window_preview_pbo,
         },
         .android = .{
             .entry = "templates/android.txt",
