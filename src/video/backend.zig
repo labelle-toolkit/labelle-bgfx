@@ -218,7 +218,8 @@ pub const VideoBackend = struct {
         const s = slotPtr(id) orelse return;
         // Crop/letterbox geometry lives in fit.zig (host-tested). cover
         // center-crops the source; contain letterboxes the dest; stretch fills.
-        const surface = state.physicalSize();
+        // The size the draws land on: a post-fx target when one is active (#250).
+        const surface = fit.fullscreenSurface(state.targetSize(), state.physicalSize());
         if (surface[0] <= 0 or surface[1] <= 0) return;
         const r = fit.fitRects(
             fit_tag,
