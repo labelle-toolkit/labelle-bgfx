@@ -20,7 +20,8 @@
 //! When SDL2 is found in `LABELLE_SDL2_LIB`, it is linked from there with
 //! pkg-config turned off, so a host `sdl2.pc` can't add its own flags.
 //!
-//! The file is kept identical in labelle-bgfx and labelle-raylib.
+//! Other backends (e.g. labelle-wgpu) carry a copy of this file; keep them in
+//! sync.
 const std = @import("std");
 const builtin = @import("builtin");
 

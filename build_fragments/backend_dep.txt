@@ -21,7 +21,7 @@
     overrideImport(backend_gfx, "labelle-core", core_mod);
 
     // Unify the app core onto the transitive `sdl_gamepad` desktop gamepad
-    // source — same diamond as `.backend_raylib` (see the note there). bgfx
+    // source — the same diamond as `gfx` above. bgfx
     // desktop reads gamepads through GLFW by default (#315), but
     // when sdl_gamepad is wired in (`.gamepad = .auto`) the `input` module
     // routes the desktop gamepad getters through the SDL HIDAPI source (so

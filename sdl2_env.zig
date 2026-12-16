@@ -1,7 +1,7 @@
 //! When this backend honours `LABELLE_SDL2_LIB` (passed to
 //! `sdl2_link.link` as `honor_env`). Kept out of `sdl2_link.zig`, which is
-//! shared verbatim with labelle-raylib, because each backend keeps its own
-//! gating rule.
+//! shared with other backends (e.g. labelle-wgpu), because each backend keeps
+//! its own gating rule.
 const std = @import("std");
 
 /// The OS + CPU architecture of a build target or of the build host.

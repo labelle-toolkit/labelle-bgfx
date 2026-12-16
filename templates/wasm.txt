@@ -20,7 +20,7 @@ const target_fps: u32 = {{fps}};
 const BackendGfxType = @import("backend_gfx");
 
 // --- WASM/Emscripten main loop (bgfx) ---
-// Mirrors the raylib wasm template shape, adapted to bgfx's window API. bgfx's
+// The standard labelle wasm template shape, adapted to bgfx's window API. bgfx's
 // web target drives the frame through `emscripten_set_main_loop` (a per-frame
 // callback) instead of the desktop `while (!window.shouldQuit())` loop: the
 // browser owns the event loop, so a blocking while-loop would freeze the page.
@@ -133,8 +133,8 @@ fn gameFrame() callconv(.c) void {
 // Hand-rolled extern shim instead of `@cImport(emscripten.h)` — Zig 0.16's
 // translate-c rejects recent emsdk headers (multi-arg
 // `__attribute__((deprecated("msg1","msg2")))`, translate-c issue #306). We only
-// need the main-loop entry; emcc resolves the symbol at link time. Mirrors the
-// raylib wasm template.
+// need the main-loop entry; emcc resolves the symbol at link time. Same shim
+// as labelle-wgpu's wasm template.
 extern "c" fn emscripten_set_main_loop(
     func: *const fn () callconv(.c) void,
     fps: c_int,
@@ -144,8 +144,8 @@ extern "c" fn emscripten_set_main_loop(
 pub fn main() !void {
     // Use c_allocator for Emscripten — it delegates to emscripten's malloc/free
     // which respects ALLOW_MEMORY_GROWTH. page_allocator uses wasm memory.grow
-    // directly and conflicts with emscripten's memory management. Mirrors the
-    // raylib wasm template.
+    // directly and conflicts with emscripten's memory management. Same as
+    // labelle-wgpu's wasm template.
     const allocator = std.heap.c_allocator;
     g_allocator = allocator;
 

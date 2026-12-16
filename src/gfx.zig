@@ -64,7 +64,7 @@ pub const color = types.color;
 
 pub const setScreenSize = state.setScreenSize;
 // Toggle aspect-fit off around `screen_fill` layers so backdrops stretch to
-// the full framebuffer (no pillarbox stripes). Mirrors raylib.
+// the full framebuffer (no pillarbox stripes).
 pub const setApplyFit = state.setApplyFit;
 // Physical↔design coordinate conversion for HiDPI input mapping. The
 // camera's `framebufferToWorld` calls `screenToDesign` (guarded by
@@ -485,7 +485,7 @@ pub const getScreenHeight = state.getScreenHeight;
 // That is not a cosmetic gap. labelle-gfx's `GfxRenderer.framebufferSize`
 // (gfx#353/#362) keys on `@hasDecl(BackendImpl, "physicalWidth")` and
 // falls back to the design pair when it is absent — a legitimate fallback
-// for raylib/SDL, whose window IS their canvas, but silently wrong here:
+// for SDL, whose window IS its canvas, but silently wrong here:
 // it made `framebufferSize()` and `designSize()` return the same number,
 // a fit scale of exactly 1.0, and a letterbox of exactly zero on a
 // backend that letterboxes for real. Games deriving the letterbox got
@@ -719,8 +719,8 @@ test "compile probe: generic shader material GPU paths" {
 // indistinguishable from one with no design/physical distinction at all.
 // labelle-gfx's `GfxRenderer.framebufferSize` keys on
 // `@hasDecl(BackendImpl, "physicalWidth")` and falls back to the design
-// pair when absent. That fallback is correct for raylib/SDL, whose window
-// IS their canvas; here it silently made `framebufferSize()` equal
+// pair when absent. That fallback is correct for SDL, whose window
+// IS its canvas; here it silently made `framebufferSize()` equal
 // `designSize()`, a fit scale of exactly 1.0, and a letterbox of exactly
 // zero on a backend that letterboxes for real.
 //
