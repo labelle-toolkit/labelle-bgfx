@@ -41,13 +41,12 @@
 //!   * `resolve_target` — runs BEFORE any `b.dependency` and produces the android
 //!     `ResolvedTarget` from `-Demulator`/`-Dandroid_arch` + host arch,
 //!     reproducing the enum path's `header_android` target-resolution block. Names
-//!     no backend, so it matches sokol's android resolver exactly (design §4 — the
-//!     resolution logic is backend-agnostic).
+//!     no backend (design §4 — the resolution logic is backend-agnostic).
 //!   * `post_wire` — runs AFTER the generic module/artifact/system-lib wiring and
 //!     supplies the bgfx-Android NDK residual (design §2 residual (a), the
 //!     "non-declarative NDK ordering" the v1 manifest flagged): NDK sysroot
 //!     detection + `addLibraryPath(usr/lib/<triple>/<api>)` on the `.so` root +
-//!     `libc.txt` generation. Unlike sokol, the bgfx C++ TUs (bgfx/bx/bimg) are
+//!     `libc.txt` generation. The bgfx C++ TUs (bgfx/bx/bimg) are
 //!     NDK-sysroot-wired by the backend's OWN build.zig, so this hook does NOT
 //!     `addSystemIncludePath` on the `bgfx` artifact — the residual is only the
 //!     .so's per-API library path + libc.txt. The generic parts —
@@ -123,7 +122,7 @@ pub const ResolveContext = struct {
 /// PURE arch selection — the testable core of the android target resolution.
 /// `-Dandroid_arch` wins when set (arm64|x86_64); otherwise `-Demulator` picks the
 /// host-matching arch (arm64 on Apple Silicon, x86_64 on Intel); otherwise arm64.
-/// Backend-agnostic — identical to sokol's.
+/// Backend-agnostic.
 pub fn selectAndroidArch(
     host_arch: std.Target.Cpu.Arch,
     emulator_mode: bool,
@@ -868,7 +867,7 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     // itself): the game, bgfx/bx/bimg, AND any GUI bridge (bgfx_imgui_bridge +
     // its cimgui_clib) or plugin C libs the game links. Walking lib_backend would
     // catch only bgfx's subtree and leave siblings (e.g. the imgui bridge)
-    // undefined at link. Mirrors the sokol backend's emLinkStep.
+    // undefined at link.
     for (options.lib_main.getCompileDependencies(false)) |dep| {
         if (dep.kind == .lib) emcc.addArtifactArg2(dep, .{});
     }
@@ -970,8 +969,8 @@ pub fn unifyLabelleAndroid(b: *std.Build, ctx: HookContext) void {
 /// NDK ordering). DESKTOP is empty (fully declarative — no residual). ANDROID adds
 /// the NDK per-API library path + libc.txt on the `.so` root (the generic parts —
 /// `linkLibrary`, `linkSystemLibrary`, `link_libc`, root `.pic` — are emitted
-/// declaratively by the assembler from the manifest, NOT here). Unlike sokol there
-/// is NO `addSystemIncludePath` on the artifact: the bgfx/bx/bimg C++ TUs are
+/// declaratively by the assembler from the manifest, NOT here). There is NO
+/// `addSystemIncludePath` on the artifact: the bgfx/bx/bimg C++ TUs are
 /// NDK-sysroot-wired by the backend's own build.zig. WASM does the Emscripten emcc
 /// link step + install/run wiring (labelle-bgfx#8). bgfx has no ios platform, so
 /// that arm is unreachable.
@@ -1030,7 +1029,7 @@ pub fn post_wire(b: *std.Build, ctx: HookContext) void {
 
             // Per-API NDK library path + libc.txt on the .so root. The bgfx
             // artifact's C++ TUs are already NDK-wired by the backend build.zig, so
-            // — unlike sokol — no `addSystemIncludePath` on the artifact here.
+            // no `addSystemIncludePath` on the artifact here.
             ctx.root_artifact.root_module.addLibraryPath(b.graph.cwdRelativePath(crt_dir));
             const libc_content = libcTxt(b.allocator, include_dir, sys_include_dir, crt_dir) catch @panic("OOM");
             const android_libc = b.addWriteFiles();

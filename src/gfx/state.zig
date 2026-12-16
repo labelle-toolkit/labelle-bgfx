@@ -19,8 +19,7 @@ var screen_h: i32 = 600;
 // THIS, then aspect-fit into the physical framebuffer — so an 800x600 game
 // renders correctly (letterboxed) on any device surface, not just one that
 // happens to equal 800x600. Previously absent, which is why bgfx content
-// mis-mapped on every non-800x600 surface (all Android devices). Mirrors
-// the sokol backend's state.zig.
+// mis-mapped on every non-800x600 surface (all Android devices).
 var design_w: i32 = 800;
 var design_h: i32 = 600;
 // Aspect-preserving design→physical fit, recomputed on any size change.
@@ -35,7 +34,7 @@ var fb_fit_y: f32 = 1.0;
 // When false, `toNdcX/toNdcY` skip the fit so the design canvas stretches
 // to fill the whole framebuffer. The renderer toggles this off around
 // `screen_fill` layers (backdrops) so they cover the pillarbox bars instead
-// of leaving white stripes, and back on for world/UI layers. Mirrors sokol.
+// of leaving white stripes, and back on for world/UI layers.
 var fit_active: bool = true;
 var active_camera: ?Camera2D = null;
 
@@ -174,7 +173,7 @@ pub fn setScreenSize(w: i32, h: i32) void {
 /// pixels. The camera's `framebufferToWorld` calls this (guarded by
 /// `@hasDecl`) so clicks land correctly on HiDPI/Retina; without it the
 /// camera treats framebuffer pixels as design pixels and is off by the
-/// pillarbox bars + the design→physical scale. Mirrors the sokol backend.
+/// pillarbox bars + the design→physical scale.
 pub fn screenToDesign(px: f32, py: f32) Vector2 {
     const sw: f32 = @floatFromInt(screen_w);
     const sh: f32 = @floatFromInt(screen_h);
@@ -198,8 +197,7 @@ pub fn screenToDesign(px: f32, py: f32) Vector2 {
 }
 
 /// Inverse of `screenToDesign`: design-pixel → physical-pixel inside the
-/// fitted canvas. Kept for parity with the sokol backend (used by the iOS
-/// soft-keyboard bridge there; harmless to expose here).
+/// fitted canvas.
 pub fn designToPhysical(pos: Vector2) Vector2 {
     const sw: f32 = @floatFromInt(screen_w);
     const sh: f32 = @floatFromInt(screen_h);
@@ -239,7 +237,7 @@ pub fn transformY(y: f32) f32 {
 /// When `fit_active` is false (the renderer toggles it off around
 /// `screen_fill` layers, via `setApplyFit`), the fit is skipped so the
 /// design canvas STRETCHES to fill the whole framebuffer — backdrops cover
-/// the pillarbox bars instead of leaving them as stripes. Mirrors sokol.
+/// the pillarbox bars instead of leaving them as stripes.
 pub fn toNdcX(px: f32) f32 {
     // Split-screen viewport pass (#51): fill the sub-rect, normalizing by the
     // viewport's own width so the camera's centre (design vp_w/2) → NDC 0.
@@ -304,7 +302,7 @@ pub fn endMode2D() void {
 }
 
 // Backend contract: return the DESIGN canvas so engine/camera math stays
-// resolution-independent (matches the sokol backend). Physical size lives
+// resolution-independent. Physical size lives
 // in screen_w/h and is used only for the fit scale.
 /// The physical backbuffer size in pixels (`setScreenSize`), for
 /// `material_diagnostics`' pixel counts.
@@ -339,8 +337,7 @@ pub fn physicalHeight() i32 {
     return screen_h;
 }
 
-/// Design (logical) canvas dimensions — parity with the sokol backend's
-/// public surface.
+/// Design (logical) canvas dimensions.
 pub fn getDesignWidth() i32 {
     return design_w;
 }
