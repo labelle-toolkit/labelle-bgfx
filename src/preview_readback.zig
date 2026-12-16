@@ -10,8 +10,12 @@
 //!
 //! How a frame travels
 //! -------------------
-//! bgfx has no synchronous backbuffer readback, so the capture rides the same
-//! async `bgfx::requestScreenShot` the windowed `--screenshot` uses:
+//! The capture uses the same `bgfx::requestScreenShot` as the windowed
+//! `--screenshot`. The request is queued and fulfilled a frame later, but the
+//! readback itself is BLOCKING on every renderer: bgfx waits for the GPU copy
+//! of the backbuffer before it calls `screenShot`, so each captured frame
+//! stalls the render thread for that copy (the per-frame cost at high
+//! resolution is tracked in labelle-bgfx#291):
 //!
 //!   frame N   main thread: `frame()` asks for a capture → `endFrame` queues
 //!             `requestScreenShot(backbuffer, capture_path)` before the swap.

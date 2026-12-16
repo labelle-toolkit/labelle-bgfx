@@ -1981,7 +1981,8 @@ pub fn endFrame() void {
         bgfx.requestScreenShot(invalid_fb, &pending_screenshot_buf);
         has_pending_screenshot = false;
     } else if (preview_capture and !isSurfaceless()) {
-        // Socket-preview frame capture (labelle-bgfx#288), same async path.
+        // Socket-preview frame capture (labelle-bgfx#288), the same queued
+        // request (its readback blocks the render thread when fulfilled).
         // bgfx keeps ONE screenshot request per framebuffer per frame, so a
         // user `--screenshot` above wins and the preview skips this frame.
         // `bgfx_callback.screenShot` routes it to `preview_readback.onCapture`
