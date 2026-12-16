@@ -2,42 +2,73 @@
 // shell (labelle-bgfx#265). example/wasm_shell.html copies the rule from
 // labelle-web's src/shell/loader.js (`fit()`, `fitCanvas: 'auto'`) and the
 // `#canvas` CSS from src/shell/index.html. This test runs the same scenarios
-// against both, with labelle-web's files at LABELLE_WEB_REF, so a change to
-// the rule there fails here when the ref is bumped, instead of the demo
+// against both, with labelle-web's files at LABELLE_WEB_COMMIT, so a change
+// to the rule there fails here when the commit is bumped, instead of the demo
 // silently drifting.
 //
-// The files are fetched from GitHub. Offline, point LABELLE_WEB_SHELL_DIR at
-// a labelle-web checkout's src/shell (it must be at LABELLE_WEB_REF).
+// CI checks labelle-web out at that commit and sets LABELLE_WEB_SHELL_DIR to
+// its src/shell. Without it the two files are fetched from GitHub at the
+// commit. Either way their SHA-256 must match LABELLE_WEB_SHA256 (line
+// endings normalised to LF), so a moved ref or a corrupt download fails
+// loudly instead of testing something else.
 //
 // Run from the repository root: node --test test/wasm_shell_parity_test.js
 const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { before, test } = require('node:test');
 
-/** The labelle-web release the demo page matches. Bump it with the page. */
-const LABELLE_WEB_REF = 'v0.7.3';
+/** The labelle-web commit (release v0.7.3) the demo page matches. Bump it,
+ * with the hashes below and in ci.yml, together with the page. */
+const LABELLE_WEB_COMMIT = '9176f490c1e446b6449d01c0df3b1199dad1e901';
+const LABELLE_WEB_SHA256 = {
+    'loader.js': '5a12825f46c9597b26a67e9aac4677cf97758bdd4e62a188bd27042e6cad508b',
+    'index.html': 'f7d1e978bfaf4517cee1fe83c0b0c4845f217bf2e4cfad9da33b13945150136d',
+};
 
 const demoHtml = readFileSync('example/wasm_shell.html', 'utf8');
 let webLoader;
 let webIndex;
 
+/** `text` with LF line endings, after checking it is the pinned file. */
+function pinned(name, text) {
+    const lf = text.replace(/\r\n/g, '\n');
+    const digest = createHash('sha256').update(lf, 'utf8').digest('hex');
+    assert.equal(digest, LABELLE_WEB_SHA256[name], `labelle-web ${name} is not the file at ${LABELLE_WEB_COMMIT}`);
+    return lf;
+}
+
 before(async () => {
     const dir = process.env.LABELLE_WEB_SHELL_DIR;
-    if (dir) {
-        webLoader = readFileSync(path.join(dir, 'loader.js'), 'utf8');
-        webIndex = readFileSync(path.join(dir, 'index.html'), 'utf8');
-        return;
-    }
-    const base = `https://raw.githubusercontent.com/labelle-toolkit/labelle-web/${LABELLE_WEB_REF}/src/shell/`;
+    const base = `https://raw.githubusercontent.com/labelle-toolkit/labelle-web/${LABELLE_WEB_COMMIT}/src/shell/`;
     const get = async name => {
-        const response = await fetch(base + name);
-        assert.ok(response.ok, `fetching labelle-web ${LABELLE_WEB_REF} ${name}: HTTP ${response.status}`);
-        return response.text();
+        if (dir) return readFileSync(path.join(dir, name), 'utf8');
+        let error;
+        for (let attempt = 0; attempt < 3; attempt++) {
+            try {
+                const response = await fetch(base + name);
+                if (response.ok) return response.text();
+                error = new Error(`HTTP ${response.status}`);
+            } catch (e) {
+                error = e;
+            }
+        }
+        throw new Error(`fetching labelle-web ${LABELLE_WEB_COMMIT} ${name}: ${error.message}`);
     };
-    [webLoader, webIndex] = await Promise.all([get('loader.js'), get('index.html')]);
+    webLoader = pinned('loader.js', await get('loader.js'));
+    webIndex = pinned('index.html', await get('index.html'));
 });
+
+/** The `fitCanvas` option labelle-web's index.html passes to `install`. */
+function webFitCanvas() {
+    const call = webIndex.match(/LabelleLoader\.install\([\s\S]*?\n\s*\}\);/);
+    assert.ok(call, "labelle-web's index.html calls LabelleLoader.install");
+    const option = call[0].match(/\bfitCanvas:\s*('auto'|true|false)/);
+    assert.ok(option, "labelle-web's index.html passes a literal fitCanvas");
+    return option[1] === "'auto'" ? 'auto' : option[1] === 'true';
+}
 
 /** A canvas and a window with one pending animation frame, as both pages see them. */
 function environment(dpr) {
@@ -70,8 +101,8 @@ function demoPage(dpr) {
 }
 
 /**
- * labelle-web's shell: loader.js installed with `fitCanvas: 'auto'` as its
- * index.html does. The pre-js runs inside game.js, before Emscripten calls
+ * labelle-web's shell: loader.js installed with the `fitCanvas` its
+ * index.html passes (`'auto'`). The pre-js runs inside game.js, before Emscripten calls
  * `instantiateWasm`, which is where 'auto' checks the flag again.
  */
 function webPage(dpr) {
@@ -79,7 +110,7 @@ function webPage(dpr) {
     const context = { ...env.window, fetch: () => new Promise(() => {}), console };
     context.globalThis = context;
     vm.runInNewContext(webLoader, context);
-    const module = context.LabelleLoader.install({}, { canvas: env.canvas, fitCanvas: 'auto' });
+    const module = context.LabelleLoader.install({}, { canvas: env.canvas, fitCanvas: webFitCanvas() });
     return {
         ...env,
         window: context,
@@ -144,6 +175,10 @@ test('the scenarios do resize the canvas (not two pages that both do nothing)', 
         const sizes = run(makePage, scenarios['follows the CSS box x devicePixelRatio, rounded']);
         assert.deepEqual(sizes, [[1600, 1200], [3840, 2160], [2880, 1620], [500, 152], [999, 303]], label);
     }
+});
+
+test("labelle-web's shell fits the canvas only for resize-aware renderers ('auto')", () => {
+    assert.equal(webFitCanvas(), 'auto');
 });
 
 test("both pages style #canvas the same way", () => {

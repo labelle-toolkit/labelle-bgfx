@@ -117,7 +117,20 @@ jobs:
             bgfx-${{ runner.os }}-
       - name: Build + test
         run: zig build test --summary all
+      # labelle-web's shell at the commit the wasm-example page matches
+      # (LABELLE_WEB_COMMIT in test/wasm_shell_parity_test.js, which also
+      # checks the files' SHA-256): labelle-bgfx#265.
+      - name: Checkout labelle-web shell (parity check)
+        uses: actions/checkout@v4
+        with:
+          repository: labelle-toolkit/labelle-web
+          ref: 9176f490c1e446b6449d01c0df3b1199dad1e901
+          path: labelle-web
+          sparse-checkout: src/shell
+          persist-credentials: false
       - name: Browser audio and cursor bridges, wasm-example page
+        env:
+          LABELLE_WEB_SHELL_DIR: labelle-web/src/shell
         run: node --test test/web_audio_test.js test/web_cursor_test.js test/wasm_shell_test.js test/wasm_shell_parity_test.js
       # A green suite is not evidence a test RAN. `src/video/desktop.zig`'s one
       # test was invisible to the runner for its whole life (labelle-bgfx#102):
