@@ -19,7 +19,7 @@ Opt in explicitly via `backend_package`:
     .backend_package = .{
         .name = "bgfx",
         .repo = "github.com/labelle-toolkit/labelle-bgfx",
-        .version = "0.53.0",
+        .version = "0.54.0",
     },
     // ...
 }
