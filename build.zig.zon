@@ -119,7 +119,7 @@
         },
         // Shared windowless-SDL desktop gamepad source (core#28): the
         // labelle-sdl-gamepad package, URL-pinned here at the same version
-        // the raylib desktop backend pins. On desktop targets, bgfx's `input` routes the gamepad
+        // labelle-wgpu pins. On desktop targets, bgfx's `input` routes the gamepad
         // getters through this SDL HIDAPI source (so Switch-mode pads read)
         // instead of GLFW. The assembler stages it under .labelle/deps/ only
         // when `.gamepad = .auto`; off Android/desktop-disabled nothing here is
@@ -170,9 +170,7 @@
         // Emscripten SDK (bgfx-wasm epic labelle-bgfx#8). Provides `emcc` (the
         // WASM link step in `backend.hook.zig`'s wasm `post_wire`) and the
         // emscripten sysroot headers the stb_image C compile needs (Zig ships no
-        // libc headers for wasm32-emscripten). Same pin the raylib backend
-        // uses — copied verbatim from labelle-raylib's build.zig.zon so the
-        // web backends resolve one shared emsdk. Only fetched on a wasm
+        // libc headers for wasm32-emscripten). Only fetched on a wasm
         // build (`b.lazyDependency`); desktop/android never pull it, and nor
         // does a wasm build with a valid `EMSDK` set (labelle-bgfx#159, see
         // emsdk_source.zig): that build takes the sysroot + emcc from EMSDK.
