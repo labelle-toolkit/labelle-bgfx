@@ -10,22 +10,25 @@
 //! when SDL2 is missing, fails with ONE line instead — `missing_message`.
 //!
 //! The check only runs for a NATIVE Windows build (Windows target on a
-//! Windows host of the same CPU arch), where the dirs Zig searches are known: the
+//! Windows host of the same CPU arch AND ABI), where the dirs Zig searches are known: the
 //! `LABELLE_SDL2_LIB` dir this file adds, plus whatever the host's
 //! `pkg-config` reports (Zig's own fallback, mirrored here). Everything else
 //! (other targets, and cross-compiles to Windows, whose SDL2 may come from
 //! paths or pkg-config setups this file can't see) keeps linking SDL2
 //! exactly as before. A library dir a consumer adds to its own exe is not
 //! visible here either; on Windows, point `LABELLE_SDL2_LIB` at it instead.
+//! When SDL2 is found in `LABELLE_SDL2_LIB`, it is linked from there with
+//! pkg-config turned off, so a host `sdl2.pc` can't add its own flags.
 //!
-//! The file is kept identical in labelle-bgfx and labelle-raylib.
+//! Other backends (e.g. labelle-wgpu) carry a copy of this file; keep them in
+//! sync.
 const std = @import("std");
 const builtin = @import("builtin");
 
 /// The single line printed when SDL2 is needed but missing.
 pub const missing_message = "SDL2 not found: set LABELLE_SDL2_LIB or use `.gamepad = .none`";
 
-/// File names Zig 0.16 tries for `-lSDL2` in each library dir on a Windows
+/// File names Zig tries for `-lSDL2` in each library dir on a Windows
 /// target (the MinGW devel package's `libSDL2.dll.a` is NOT among them, which
 /// is why `labelle` copies `SDL2.dll` into the lib dir it provisions).
 pub const windows_lib_names = [_][]const u8{ "SDL2.dll", "SDL2.lib", "libSDL2.a" };
@@ -41,6 +44,38 @@ pub const Resolution = enum {
     /// Nowhere Zig would look: fail the build with `missing_message`.
     missing,
 };
+
+/// The parts of a target that decide whether a build is native: two targets
+/// that differ in any of them (e.g. `x86_64-windows-msvc` on an
+/// `x86_64-windows-gnu` host) are a cross-compile.
+pub const Triple = struct {
+    os: std.Target.Os.Tag,
+    arch: std.Target.Cpu.Arch,
+    abi: std.Target.Abi,
+
+    pub fn of(t: std.Target) Triple {
+        return .{ .os = t.os.tag, .arch = t.cpu.arch, .abi = t.abi };
+    }
+};
+
+/// Whether `target` is a native Windows build on `host`: a Windows target
+/// whose OS, CPU arch and ABI all match the host's. Only then are the dirs
+/// Zig searches for SDL2 known here.
+pub fn isNativeWindows(target: Triple, host: Triple) bool {
+    return target.os == .windows and std.meta.eql(target, host);
+}
+
+/// How `link` asks Zig to link SDL2 for each resolution (null = don't link).
+pub fn linkOptions(r: Resolution) ?std.Build.Module.LinkSystemLibraryOptions {
+    return switch (r) {
+        // Unchanged: Zig's default lookup (pkg-config, then `-lSDL2`).
+        .unchecked, .pkg_config => .{},
+        // SDL2 is in the `LABELLE_SDL2_LIB` dir: link it from there and
+        // don't let a host `sdl2.pc` add its own flags.
+        .env_dir => .{ .use_pkg_config = .no },
+        .missing => null,
+    };
+}
 
 /// Decide how SDL2 resolves. `probe` supplies the filesystem / pkg-config
 /// lookups (real ones in `link`, fakes in the tests):
@@ -71,17 +106,28 @@ pub const Options = struct {
 /// that uses `mod` fail with `missing_message` instead of a linker error.
 pub fn link(b: *std.Build, mod: *std.Build.Module, opts: Options) void {
     const target = mod.resolved_target orelse @panic("sdl2_link.link: module has no target");
-    const env_lib: ?[]const u8 = if (opts.honor_env) b.graph.environ_map.get("LABELLE_SDL2_LIB") else null;
+    // Zig 0.17 caches the configure result, keyed on the `-D` options and
+    // the target but NOT the environment, and a file probe can only be
+    // declared for a path that exists. The lookups below (LABELLE_SDL2_LIB,
+    // and on native Windows the SDL2 file / pkg-config probes) therefore
+    // poison the configure cache, so build() runs on every `zig build` as it
+    // did on 0.16. Without `honor_env` nothing here reads the host.
+    const env_lib: ?[]const u8 = if (opts.honor_env) env: {
+        b.graph.poisonCache();
+        break :env b.graph.environ_map.get("LABELLE_SDL2_LIB");
+    } else null;
     if (env_lib) |p| {
-        if (p.len != 0) mod.addLibraryPath(.{ .cwd_relative = p });
+        if (p.len != 0) mod.addLibraryPath(b.graph.cwdRelativePath(p));
     }
-    // Native = same OS AND arch as the build host: e.g. an aarch64-windows
-    // build on an x86_64 Windows host is a cross-compile and is not checked.
-    const native_windows = target.result.os.tag == .windows and builtin.target.os.tag == .windows and
-        target.result.cpu.arch == builtin.target.cpu.arch;
-    switch (resolve(native_windows, env_lib, RealProbe{ .b = b })) {
-        .unchecked, .env_dir, .pkg_config => mod.linkSystemLibrary("SDL2", .{}),
-        .missing => failOnUse(b, mod),
+    // Native = same OS, arch AND ABI as the build host: e.g. an
+    // aarch64-windows build on an x86_64 Windows host, or x86_64-windows-msvc
+    // on an x86_64-windows-gnu host, is a cross-compile and is not checked.
+    const native_windows = isNativeWindows(Triple.of(target.result), Triple.of(builtin.target));
+    const resolution = resolve(native_windows, env_lib, RealProbe{ .b = b });
+    if (linkOptions(resolution)) |link_opts| {
+        mod.linkSystemLibrary("SDL2", link_opts);
+    } else {
+        failOnUse(b, mod);
     }
 }
 
@@ -112,6 +158,7 @@ const RealProbe = struct {
     b: *std.Build,
 
     pub fn hasFile(self: RealProbe, dir: []const u8, name: []const u8) bool {
+        self.b.graph.poisonCache();
         const io = self.b.graph.io;
         const path = self.b.pathJoin(&.{ dir, name });
         if (std.fs.path.isAbsolute(path)) {
@@ -126,11 +173,12 @@ const RealProbe = struct {
     /// the `sdl2` pkg-config package). Only runs when SDL2 wasn't found in
     /// `LABELLE_SDL2_LIB`, i.e. only on the path that would otherwise fail.
     pub fn pkgConfigHasSdl2(self: RealProbe) bool {
+        self.b.graph.poisonCache();
         const exe = self.b.graph.environ_map.get("PKG_CONFIG") orelse "pkg-config";
-        var code: u8 = undefined;
-        const out = self.b.runAllowFail(&.{ exe, "--exists", "sdl2" }, &code, .ignore) catch return false;
-        self.b.allocator.free(out);
-        return true;
+        return switch (self.b.runFallible(&.{ exe, "--exists", "sdl2" }, .{ .stderr_behavior = .ignore })) {
+            .success => true,
+            .spawn_failed, .bad_exit_code, .crashed => false,
+        };
     }
 };
 
@@ -200,6 +248,28 @@ test "resolve: forced missing case — env unset, empty, or pointing at an empty
     }
 }
 
+test "isNativeWindows: OS, arch and ABI must all match the host" {
+    const host: Triple = .{ .os = .windows, .arch = .x86_64, .abi = .gnu };
+    try std.testing.expect(isNativeWindows(host, host));
+    // Different ABI (e.g. -Dtarget=x86_64-windows-msvc on a GNU host): cross.
+    try std.testing.expect(!isNativeWindows(.{ .os = .windows, .arch = .x86_64, .abi = .msvc }, host));
+    // Different arch: cross.
+    try std.testing.expect(!isNativeWindows(.{ .os = .windows, .arch = .aarch64, .abi = .gnu }, host));
+    // Windows target on a non-Windows host: cross.
+    try std.testing.expect(!isNativeWindows(host, .{ .os = .linux, .arch = .x86_64, .abi = .gnu }));
+    // Native, but not Windows: never checked.
+    const linux: Triple = .{ .os = .linux, .arch = .x86_64, .abi = .gnu };
+    try std.testing.expect(!isNativeWindows(linux, linux));
+}
+
+test "linkOptions: SDL2 from LABELLE_SDL2_LIB is linked without pkg-config" {
+    try std.testing.expectEqual(std.Build.Module.SystemLib.UsePkgConfig.no, linkOptions(.env_dir).?.use_pkg_config);
+    // Every other path keeps Zig's default lookup, as before.
+    try std.testing.expectEqual(std.Build.Module.SystemLib.UsePkgConfig.yes, linkOptions(.unchecked).?.use_pkg_config);
+    try std.testing.expectEqual(std.Build.Module.SystemLib.UsePkgConfig.yes, linkOptions(.pkg_config).?.use_pkg_config);
+    try std.testing.expect(linkOptions(.missing) == null);
+}
+
 test "missing_message is one line naming both fixes" {
     try std.testing.expect(std.mem.indexOfScalar(u8, missing_message, '\n') == null);
     try std.testing.expect(std.mem.indexOf(u8, missing_message, "LABELLE_SDL2_LIB") != null);
@@ -221,7 +291,7 @@ pub fn addCheckStep(b: *std.Build, target: std.Build.ResolvedTarget, sdl_needed:
         const mod = b.createModule(.{
             .root_source_file = b.path("sdl2_link.zig"),
             .target = target,
-            .optimize = .Debug,
+            .optimize = .debug,
             .link_libc = true,
         });
         if (sdl_needed) link(b, mod, opts);

@@ -376,12 +376,12 @@ test "the backend root binds core's font-aware text draw" {
     // ?FontHandle) void`. An arity or type drift here is the same
     // silent-unbind failure as a rename.
     const info = @typeInfo(@TypeOf(gfx.drawTextWithFont)).@"fn";
-    try testing.expectEqual(@as(usize, 6), info.params.len);
-    try testing.expectEqual([:0]const u8, info.params[0].type.?);
-    try testing.expectEqual(f32, info.params[1].type.?);
-    try testing.expectEqual(f32, info.params[2].type.?);
-    try testing.expectEqual(f32, info.params[3].type.?);
-    try testing.expectEqual(?u32, info.params[5].type.?);
+    try testing.expectEqual(@as(usize, 6), info.param_types.len);
+    try testing.expectEqual([:0]const u8, info.param_types[0].?);
+    try testing.expectEqual(f32, info.param_types[1].?);
+    try testing.expectEqual(f32, info.param_types[2].?);
+    try testing.expectEqual(f32, info.param_types[3].?);
+    try testing.expectEqual(?u32, info.param_types[5].?);
     try testing.expectEqual(void, info.return_type.?);
 
     // `FontHandle` is core#75's plain `u32` straight-through handle.
@@ -442,7 +442,7 @@ fn resetRegistry() void {
 /// resolved face can be told apart from another registration's.
 fn fakeDecoded(advance: f32) font.DecodedFont {
     const S = struct {
-        var bitmap = [_]u8{0} ** 4;
+        var bitmap: [4]u8 = @splat(0);
         var glyphs: [2]font.Glyph = undefined;
         const index = [_]font.CodepointEntry{
             .{ .codepoint = ' ', .glyph_index = 0 },
@@ -706,14 +706,14 @@ test "the register/unregister seam is bound on the backend root" {
     try testing.expect(@hasDecl(gfx, "unregisterCatalogFont"));
 
     const reg = @typeInfo(@TypeOf(gfx.registerCatalogFont)).@"fn";
-    try testing.expectEqual(@as(usize, 2), reg.params.len);
-    try testing.expectEqual(u32, reg.params[0].type.?);
-    try testing.expectEqual(gfx.FontAtlas, reg.params[1].type.?);
+    try testing.expectEqual(@as(usize, 2), reg.param_types.len);
+    try testing.expectEqual(u32, reg.param_types[0].?);
+    try testing.expectEqual(gfx.FontAtlas, reg.param_types[1].?);
     try testing.expectEqual(void, reg.return_type.?);
 
     const unreg = @typeInfo(@TypeOf(gfx.unregisterCatalogFont)).@"fn";
-    try testing.expectEqual(@as(usize, 1), unreg.params.len);
-    try testing.expectEqual(u32, unreg.params[0].type.?);
+    try testing.expectEqual(@as(usize, 1), unreg.param_types.len);
+    try testing.expectEqual(u32, unreg.param_types[0].?);
     try testing.expectEqual(void, unreg.return_type.?);
 }
 

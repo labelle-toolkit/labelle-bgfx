@@ -10,12 +10,14 @@
 //!
 //!   * `LABELLE_BGFX_MATERIAL_STATS=<frames>`: every that many frames, log one
 //!     line per material drawn: draws and screen pixels covered per frame
-//!     (average and worst frame). Logged at `err` level so a ReleaseFast
-//!     build, which drops lower levels, still shows it; it is off unless
-//!     asked for.
+//!     (average, and the worst frame for each). Logged at `err` level so a
+//!     ReleaseFast build, which drops lower levels, still shows it; it is off
+//!     unless asked for.
 //!   * `LABELLE_BGFX_MATERIAL_SKIP=<label>[,<label>...]`: draw nothing for
 //!     those materials, so a device run shows what the game costs without
-//!     them, with no game change.
+//!     them, with no game change. A value longer than the 256 bytes kept is
+//!     rejected with a log line and skips nothing: cutting it would turn its
+//!     last label into a prefix that skips the wrong material (#221).
 //!
 //! Pixels are each draw's screen-space area (its normalized-device quad,
 //! clipped to the screen, times the physical backbuffer size): a cost
@@ -30,7 +32,8 @@
 //! handle (recycled once a program is destroyed), and labelled by the
 //! material's own descriptor label: two materials that share a program are
 //! counted together under the first label seen. Skipping matches each
-//! material's own label.
+//! material's own complete label; only the stats line truncates it, to 32
+//! bytes (#221).
 
 const std = @import("std");
 const knobs = @import("device_knobs.zig");
@@ -49,6 +52,8 @@ const Entry = struct {
     label: [max_label]u8 = undefined,
     label_len: usize = 0,
     draws: u64 = 0,
+    frame_draws: u32 = 0,
+    worst_frame_draws: u32 = 0,
     pixels: f64 = 0,
     frame_pixels: f64 = 0,
     worst_frame_pixels: f64 = 0,
@@ -67,12 +72,22 @@ pub fn configure() void {
     knobs.load();
     period = if (knobs.get(stats_knob)) |v| std.fmt.parseInt(u32, v, 10) catch 0 else 0;
     const skip = knobs.get(skip_knob) orelse "";
-    const n = @min(skip.len, skip_buf.len);
-    @memcpy(skip_buf[0..n], skip[0..n]);
-    skip_list = skip_buf[0..n];
+    skip_list = keep(&skip_buf, skip) orelse blk: {
+        log.err("{s} is {d} bytes, over the {d} kept: ignored, no material skipped", .{ skip_knob, skip.len, skip_buf.len });
+        break :blk &.{};
+    };
     reset();
     if (period != 0) log.err("material stats every {d} frames", .{period});
     if (skip_list.len != 0) log.err("materials skipped: {s}", .{skip_list});
+}
+
+/// `value` copied into `buf`, or null when it does not fit. A cut value would
+/// match a prefix of its last label instead (`...,firestorm` as `fire`), so
+/// an oversized one is refused whole (#221).
+fn keep(buf: []u8, value: []const u8) ?[]const u8 {
+    if (value.len > buf.len) return null;
+    @memcpy(buf[0..value.len], value);
+    return buf[0..value.len];
 }
 
 fn reset() void {
@@ -165,11 +180,13 @@ fn polygonArea(poly: []const [2]f64) f64 {
 }
 
 /// Count one draw of `program` (the store's never-reused program serial)
-/// under `label` (its material's own) covering `pixels`.
+/// under `label` (its material's own, kept to `max_label` bytes for the stats
+/// line) covering `pixels`.
 pub fn record(program: u32, label: []const u8, pixels: f64) void {
     if (period == 0) return;
     const e = find(program, label);
     e.draws += 1;
+    e.frame_draws += 1;
     e.pixels += pixels;
     e.frame_pixels += pixels;
 }
@@ -201,15 +218,20 @@ pub fn frameEnd() void {
 }
 
 fn closeFrame(e: *Entry) void {
+    e.worst_frame_draws = @max(e.worst_frame_draws, e.frame_draws);
+    e.frame_draws = 0;
     e.worst_frame_pixels = @max(e.worst_frame_pixels, e.frame_pixels);
     e.frame_pixels = 0;
 }
 
 fn report(label: []const u8, e: *const Entry, n: f64) void {
     const draws: f64 = @floatFromInt(e.draws);
-    log.err("  {s}: {d:.1} draws/frame, {d:.2} Mpx/frame (worst frame {d:.2} Mpx)", .{
+    // Each worst is its own frame's: ten draws then an idle frame average 5
+    // draws/frame but peak at 10 (#221).
+    log.err("  {s}: {d:.1} draws/frame (worst frame {d}), {d:.2} Mpx/frame (worst frame {d:.2} Mpx)", .{
         if (label.len == 0) "<unlabelled>" else label,
         draws / n,
+        e.worst_frame_draws,
         e.pixels / n / 1e6,
         e.worst_frame_pixels / 1e6,
     });
@@ -256,4 +278,37 @@ test "stats count per program and report every period" {
     try testing.expectEqual(@as(u64, 2), entries[0].draws);
     try testing.expectEqual(@as(f64, 150), entries[0].worst_frame_pixels);
     try testing.expectEqual(@as(f64, 10), entries[1].worst_frame_pixels);
+}
+
+test "the worst frame's draw count is kept next to the average (#221)" {
+    period = 3;
+    defer period = 0;
+    reset();
+    for (0..10) |_| record(7, "blast", 1);
+    frameEnd();
+    frameEnd();
+    record(7, "blast", 1);
+    try testing.expectEqual(@as(u64, 11), entries[0].draws);
+    try testing.expectEqual(@as(u32, 10), entries[0].worst_frame_draws);
+    try testing.expectEqual(@as(u32, 1), entries[0].frame_draws);
+}
+
+test "an oversized skip list is refused whole, not cut mid-label (#221)" {
+    var buf: [16]u8 = undefined;
+    try testing.expectEqualStrings("smoke,firestorm", keep(&buf, "smoke,firestorm").?);
+    try testing.expect(keep(&buf, "smoke,fire,firestorm") == null);
+    try testing.expectEqualStrings("", keep(&buf, "").?);
+}
+
+test "a long label is matched whole and only shortened for display (#221)" {
+    const long = "a_material_label_well_past_thirty_two_bytes";
+    try testing.expect(listed(long, long));
+    try testing.expect(!listed(long[0..max_label], long));
+    try testing.expect(!listed(long, long[0..max_label]));
+    period = 1;
+    defer period = 0;
+    reset();
+    record(9, long, 1);
+    try testing.expectEqualStrings(long[0..max_label], entries[0].label[0..entries[0].label_len]);
+    reset();
 }

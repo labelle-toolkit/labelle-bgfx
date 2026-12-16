@@ -53,10 +53,12 @@ pub fn Store(comptime Driver: type) type {
             sprite: u16,
             /// This material's own descriptor label, for diagnostics
             /// (labelle-bgfx#217): materials sharing a program keep theirs.
-            label: [32]u8 = @splat(0),
-            label_len: usize = 0,
+            /// Kept whole, however long (labelle-core sets no limit), so
+            /// `LABELLE_BGFX_MATERIAL_SKIP` matches the full name; only the
+            /// stats line truncates it for display (labelle-bgfx#221).
+            label: []u8 = &.{},
             pub fn labelSlice(i: *const Instance) []const u8 {
-                return i.label[0..i.label_len];
+                return i.label;
             }
         };
         const Slot = struct { generation: u32 = 0, instance: ?*Instance = null };
@@ -67,7 +69,7 @@ pub fn Store(comptime Driver: type) type {
         next_serial: u32 = 0,
 
         pub fn get(self: *Self, id: sm.Id) sm.Error!*Instance {
-            const bits = @intFromEnum(id);
+            const bits = @backingInt(id);
             // Handles pack a u32 slot index below a u32 generation. Keep
             // the index 32-bit so it can index slices on wasm32 too.
             const index: u32 = @truncate(bits);
@@ -106,8 +108,8 @@ pub fn Store(comptime Driver: type) type {
             const program = try self.acquire(bytes, desc);
             errdefer self.release(program);
             instance.* = .{ .program = program, .blend = desc.blend, .rect = 0xffff, .sprite = 0xffff };
-            instance.label_len = @min(desc.label.len, instance.label.len);
-            @memcpy(instance.label[0..instance.label_len], desc.label[0..instance.label_len]);
+            instance.label = try self.allocator.dupe(u8, desc.label);
+            errdefer self.allocator.free(instance.label);
             errdefer self.releaseUniforms(instance);
             instance.rect = try self.driver.uniform("u_material_rect", .vec4, 1);
             instance.sprite = try self.driver.uniform("s_tex", null, 1);
@@ -129,7 +131,7 @@ pub fn Store(comptime Driver: type) type {
             const slot = &self.slots[index];
             slot.generation += 1;
             slot.instance = instance;
-            return @enumFromInt((@as(u64, slot.generation) << 32) | (index + 1));
+            return @fromBackingInt(@intCast((@as(u64, slot.generation) << 32) | (index + 1)));
         }
         fn pack(instance: *Instance, p: *const Parameter, values: []const f32) void {
             const channels = sm.channels(p.kind);
@@ -161,7 +163,7 @@ pub fn Store(comptime Driver: type) type {
         fn acquire(self: *Self, bytes: []const u8, desc: sm.Descriptor) sm.Error!*Program {
             var schema: [2048]u8 = @splat(0);
             var n: usize = 0;
-            schema[n] = @intFromEnum(desc.blend);
+            schema[n] = @backingInt(desc.blend);
             n += 1;
             schema[n] = @intCast(desc.parameters.len);
             n += 1;
@@ -170,7 +172,7 @@ pub fn Store(comptime Driver: type) type {
                 n += 1;
                 @memcpy(schema[n..][0..p.name.len], p.name);
                 n += p.name.len;
-                schema[n] = @intFromEnum(p.kind);
+                schema[n] = @backingInt(p.kind);
                 n += 1;
                 std.mem.writeInt(u16, schema[n..][0..2], p.count, .little);
                 n += 2;
@@ -182,7 +184,7 @@ pub fn Store(comptime Driver: type) type {
                 n += 1;
                 @memcpy(schema[n..][0..t.name.len], t.name);
                 n += t.name.len;
-                schema[n] = @intFromEnum(t.sampler);
+                schema[n] = @backingInt(t.sampler);
                 n += 1;
             }
             for (self.programs) |entry| if (entry) |p| {
@@ -231,10 +233,11 @@ pub fn Store(comptime Driver: type) type {
         }
         pub fn destroy(self: *Self, id: sm.Id) void {
             const instance = self.get(id) catch return;
-            const index: u32 = @truncate(@intFromEnum(id));
+            const index: u32 = @truncate(@backingInt(id));
             self.slots[index - 1].instance = null;
             self.releaseUniforms(instance);
             self.release(instance.program);
+            self.allocator.free(instance.label);
             self.allocator.destroy(instance);
         }
         /// Texture pool slots are reusable. Clear borrowed bindings before an
@@ -248,7 +251,7 @@ pub fn Store(comptime Driver: type) type {
         }
         pub fn shutdown(self: *Self) void {
             for (self.slots, 0..) |slot, i| if (slot.instance != null) {
-                self.destroy(@enumFromInt((@as(u64, slot.generation) << 32) | (i + 1)));
+                self.destroy(@fromBackingInt(@intCast((@as(u64, slot.generation) << 32) | (i + 1))));
             };
         }
     };

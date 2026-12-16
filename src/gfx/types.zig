@@ -1,7 +1,6 @@
 /// Pure-data types and color constants for the bgfx backend.
 /// State-free, side-effect-free; safe for every other gfx submodule
 /// to import without creating cycles.
-
 const core = @import("labelle-core");
 
 /// A texture this backend owns. `id` is THIS BACKEND's identifier — an index

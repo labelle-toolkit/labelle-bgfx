@@ -10,8 +10,7 @@
 //! backend is live must register one, or core does nothing on Android (no
 //! immersive mode, no gamepad detection).
 //!
-//! This is the bgfx-side adapter — the exact analog of
-//! `backends/sokol/src/android.zig`. It builds the `AndroidBackendContext`
+//! This is the bgfx-side adapter. It builds the `AndroidBackendContext`
 //! literal from the bgfx Android backend's own symbols:
 //!
 //!   * `get_native_activity` → a `callconv(.c)` accessor for the running
@@ -22,8 +21,6 @@
 //!     `extern "c"`. A C symbol (rather than a Zig import of `android_app`)
 //!     deliberately avoids a module cycle: the shell module imports `input`
 //!     (this module's package), so `input` cannot import the shell back.
-//!     This mirrors how the sokol adapter reaches sokol_app's
-//!     `sapp_android_get_native_activity()` across a C-ABI boundary.
 //!   * `gamepad_init` / `gamepad_shutdown` → the backend-agnostic JNI glue
 //!     (`android_gamepad_jni.c`, in the shared `../android_gamepad`
 //!     sub-package), declared `extern "c"` here and compiled into this

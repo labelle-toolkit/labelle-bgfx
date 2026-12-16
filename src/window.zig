@@ -17,6 +17,8 @@ const renderer_select = @import("renderer_select.zig");
 /// (labelle-bgfx#182). Reset on every successful init and after every
 /// shutdown; bumped after each per-frame `bgfx.frame()` in `endFrame`.
 const frame_counter = @import("frame_counter.zig");
+/// Socket-preview frame readback (labelle-bgfx#288), exposed as `preview_pbo`.
+const preview_readback = @import("preview_readback.zig");
 /// labelle-core, for the comptime window-contract conformance gate below.
 const core = @import("labelle-core");
 
@@ -38,8 +40,8 @@ const imgui = if (gui_enabled) struct {
     // The bridge's display-override setter. Zero `w`/`h` leave the bridge on its
     // own backbuffer stats; the `dpi` slot carries `displayScale()` so scripts
     // can size UI density-aware (labelle-bgfx#93). Every pinned bridge already
-    // exports this symbol (the sokol one consumed `dpi` from day one), so the
-    // call links against older labelle-imgui too — it just ignored the value.
+    // exports this symbol, so the call links against older labelle-imgui
+    // too — it just ignored the value.
     extern fn imgui_bridge_set_dims(w: i32, h: i32, dpi: f32) void;
 } else struct {};
 
@@ -80,7 +82,7 @@ const wasm_canvas_selector: [:0]const u8 = "#canvas";
 // Phase 3): `width`/`height`/`frameDuration`/`requestQuit` (required) plus the
 // loop-model `shouldQuit` and optional display/screenshot toggles. Fails the
 // build with a named-decl list if any required method is missing or misnamed —
-// the formal replacement for the prior raylib-dialect names. bgfx IS a loop
+// the formal replacement for the prior backend-specific names. bgfx IS a loop
 // backend: it declares `shouldQuit`, so `core.Window(@This()).ownsLoop()` is
 // true and the shared run-loop templates gate on it.
 comptime {
@@ -337,9 +339,7 @@ const android_nw = struct {
 /// the new surface — the best-supported explanation of the "stretched after
 /// resume + 180° flip" symptom (on-device confirmation pending). Polling
 /// the window each frame is the same reconcile the desktop path does through
-/// `getFramebufferSize`, and it is exactly how sokol_app handles Android
-/// rotation (`_sapp_android_update_dimensions` on every frame; its
-/// `onNativeWindowResized`/`onConfigurationChanged` callbacks are stubs).
+/// `getFramebufferSize`.
 ///
 /// Falls back to the cached dims when there is no window (between `TERM_WINDOW`
 /// and the next `INIT_WINDOW`, or before the first surface) or when the query
@@ -446,6 +446,9 @@ fn mainSwapChain(w: i32, h: i32) bgfx.SwapChain {
         .height = @intCast(h),
         .flags = 0,
         .formatColor = .Count,
+        // API 175 (labelle-bgfx#124): `.Count` leaves the color space to
+        // `formatColor` and the HDR10 flag, i.e. the platform default (sRGB).
+        .colorSpace = .Count,
         .formatDepthStencil = .Count,
         .depth = .{ .idx = std.math.maxInt(u16) },
         .numBackBuffers = 0,
@@ -550,6 +553,7 @@ fn initWindowWasm(w: i32, h: i32) void {
     if (!bgfx.init(&init)) return;
     if (!acceptInitRenderer(init.type)) return;
     gfx.shaderMaterialContextStarted();
+    gfx.gpuProfileContextStarted();
 
     bgfx.setViewClear(0, 0x0001 | 0x0002, clear_color, 1.0, 0);
     bgfx.setViewRect(0, 0, 0, @intCast(w), @intCast(h), 0.0, 1.0);
@@ -600,6 +604,7 @@ fn initWindowAndroid(w: i32, h: i32) void {
     }
     if (!acceptInitRenderer(init.type)) return;
     gfx.shaderMaterialContextStarted();
+    gfx.gpuProfileContextStarted();
 
     bgfx.setViewClear(0, 0x0001 | 0x0002, clear_color, 1.0, 0);
     bgfx.setViewRect(0, 0, 0, @intCast(w), @intCast(h), 0.0, 1.0);
@@ -769,6 +774,8 @@ fn initWindowDesktop(w: i32, h: i32, title: [:0]const u8) void {
     }
 
     gfx.shaderMaterialContextStarted();
+
+    gfx.gpuProfileContextStarted();
     bgfx.setViewClear(0, 0x0001 | 0x0002, clear_color, 1.0, 0);
     bgfx.setViewRect(0, 0, 0, @intCast(screen_w), @intCast(screen_h), 0.0, 1.0);
 
@@ -896,6 +903,8 @@ pub fn initHeadless(w: i32, h: i32) bool {
     }
 
     gfx.shaderMaterialContextStarted();
+
+    gfx.gpuProfileContextStarted();
 
     // Both init and the framebuffer succeeded — commit the window globals now.
     screen_w = w;
@@ -1067,7 +1076,7 @@ pub fn captureHeadless(path: [:0]const u8) bool {
 
     // 18-byte TGA header: uncompressed true-color (2), matching dims, 32bpp,
     // descriptor 0x28 = top-down origin + 8 alpha bits.
-    var hdr = [_]u8{0} ** 18;
+    var hdr: [18]u8 = @splat(0);
     hdr[2] = 2;
     hdr[12] = @truncate(w);
     hdr[13] = @truncate(w >> 8);
@@ -1191,7 +1200,6 @@ pub fn shouldQuit() bool {
 /// next `shouldQuit()` exits the loop — the engine keeps `quit()`
 /// backend-agnostic (it only flips `running`), so without this the bgfx loop
 /// only ever exited on the window's own close button and Exit did nothing.
-/// Mirrors the sokol backend's `sapp.requestQuit`.
 ///
 /// Every call also records the request (`quitRequested`). That is how the
 /// platform shells without a GLFW window see it: on Android the generated
@@ -1235,9 +1243,9 @@ pub fn setTargetFPS(fps: i32) void {
 // `--headless`). The generated desktop loop reads these via the helpers
 // here to: run the GLFW window unmapped (headless — see `initWindowDesktop`),
 // disable vsync so the loop runs flat-out (uncapped), and break after N
-// frames (ticks). Mirrors the sokol backend's `runHeadless` knobs, except
-// bgfx keeps the real GLFW/bgfx loop (it needs a native surface to render +
-// read the backbuffer for `--screenshot`), so "headless" here means an
+// frames (ticks). bgfx keeps the real GLFW/bgfx loop (it needs a native
+// surface to render + read the backbuffer for `--screenshot`), so
+// "headless" here means an
 // invisible window rather than a truly windowless run. libc `getenv` keeps
 // the helpers self-contained (Zig 0.16 dropped `std.posix.getenv`); on
 // Android these env vars are never set, so all three fold to their defaults.
@@ -1471,9 +1479,8 @@ pub fn captureFrameFor(after_sec: f32, fixed_dt_sec: f32) u64 {
 }
 
 // ── Frame timing ───────────────────────────────────────────────────────
-// bgfx has no built-in frame timer (unlike sokol's `sapp.frameDuration`),
-// so we measure the real frame period with a monotonic clock. The
-// generated frame loop derives `dt` from this so the sim is
+// bgfx has no built-in frame timer, so we measure the real frame period
+// with a monotonic clock. The generated frame loop derives `dt` from this so the sim is
 // frame-rate-INDEPENDENT. Previously the bgfx templates hardcoded
 // `dt = 0.016`, which tied game speed to the frame rate — vsync-off at
 // e.g. 300 FPS ran the sim ~3x too fast (workers walked too quickly).
@@ -1487,7 +1494,7 @@ var last_frame_ns: i128 = 0;
 // Windows game exe (Cursor Bugbot flagged this; `std.time.Timer`/`Instant`
 // aren't available in Zig 0.16 to replace it).
 fn monotonicNs() i128 {
-    switch (builtin.os.tag) {
+    switch (builtin.target.os.tag) {
         .windows => {
             const k32 = struct {
                 extern "kernel32" fn QueryPerformanceCounter(c: *u64) callconv(.winapi) c_int;
@@ -1505,7 +1512,7 @@ fn monotonicNs() i128 {
             const libc = struct {
                 extern "c" fn clock_gettime(clk: c_int, tp: *Timespec) c_int;
             };
-            const clk_id: c_int = switch (builtin.os.tag) {
+            const clk_id: c_int = switch (builtin.target.os.tag) {
                 .macos, .ios, .watchos, .tvos => 6, // _CLOCK_MONOTONIC
                 else => 1, // CLOCK_MONOTONIC (Linux/Android)
             };
@@ -1622,7 +1629,7 @@ pub fn isFullscreen() bool {
 /// permanently fullscreen, so this is a no-op there; the web asks the browser
 /// (`web_fullscreen.c` — asynchronous, and it needs recent user activation).
 /// GLFW has no toggle primitive: going fullscreen binds the window to the
-/// primary monitor at its current video mode (saving the windowed
+/// active monitor at its current video mode (saving the windowed
 /// geometry first); going windowed restores the saved geometry.
 ///
 /// The saved windowed geometry uses GLFW's LOGICAL screen coordinates
@@ -1648,12 +1655,112 @@ pub fn setFullscreen(on: bool) void {
         windowed_y = pos[1];
         windowed_w = size[0];
         windowed_h = size[1];
-        const monitor = glfw.getPrimaryMonitor() orelse return;
+        const monitor = activeMonitor() orelse return;
         const mode = glfw.getVideoMode(monitor) catch return;
         win.setMonitor(monitor, 0, 0, mode.width, mode.height, mode.refresh_rate);
     } else {
         win.setMonitor(null, windowed_x, windowed_y, windowed_w, windowed_h, 0);
     }
+}
+
+/// Desktop window content size in GLFW screen coordinates (points on Retina).
+pub fn windowedSize() ?[2]i32 {
+    if (no_glfw) return null;
+    const win = glfw_window orelse return null;
+    if (win.getMonitor() != null) return null;
+    return win.getSize();
+}
+
+pub const Resolution = struct { width: i32, height: i32 };
+
+const DesktopMonitor = if (no_glfw) anyopaque else glfw.Monitor;
+
+/// In fullscreen GLFW owns the monitor association. In windowed mode use
+/// the monitor containing the largest portion of the window.
+fn activeMonitor() ?*DesktopMonitor {
+    if (no_glfw) return null;
+    const win = glfw_window orelse return null;
+    if (win.getMonitor()) |monitor| return monitor;
+    const pos = win.getPos();
+    const size = win.getSize();
+    var best = glfw.getPrimaryMonitor();
+    var best_overlap: i64 = 0;
+    for (glfw.getMonitors()) |monitor| {
+        const origin = monitor.getPos();
+        const mode = glfw.getVideoMode(monitor) catch continue;
+        const w = @max(0, @min(pos[0] + size[0], origin[0] + mode.width) - @max(pos[0], origin[0]));
+        const h = @max(0, @min(pos[1] + size[1], origin[1] + mode.height) - @max(pos[1], origin[1]));
+        const overlap = @as(i64, w) * h;
+        if (overlap > best_overlap) {
+            best_overlap = overlap;
+            best = monitor;
+        }
+    }
+    return best;
+}
+
+fn distinctResolutions(allocator: std.mem.Allocator, modes: anytype) ![]Resolution {
+    var result: std.ArrayList(Resolution) = .empty;
+    defer result.deinit(allocator);
+    for (modes) |mode| {
+        const size: Resolution = .{ .width = mode.width, .height = mode.height };
+        for (result.items) |old| {
+            if (std.meta.eql(old, size)) break;
+        } else try result.append(allocator, size);
+    }
+    return result.toOwnedSlice(allocator);
+}
+
+/// Fullscreen sizes advertised by the active monitor, in GLFW screen
+/// coordinates. Refresh rates and color depths sharing a size appear once.
+/// Caller owns the slice. Empty on web, Android or without a desktop window.
+pub fn monitorResolutions(allocator: std.mem.Allocator) ![]Resolution {
+    if (no_glfw) return &.{};
+    const monitor = activeMonitor() orelse return &.{};
+    return distinctResolutions(allocator, try glfw.getVideoModes(monitor));
+}
+
+/// Select an advertised mode while fullscreen. Keep the windowed geometry
+/// saved by setFullscreen, so exiting restores the original window.
+pub fn setFullscreenResolution(size: Resolution) bool {
+    if (no_glfw) return false;
+    const win = glfw_window orelse return false;
+    const monitor = win.getMonitor() orelse return false;
+    const modes = glfw.getVideoModes(monitor) catch return false;
+    for (modes) |mode| {
+        if (mode.width == size.width and mode.height == size.height) {
+            win.setMonitor(monitor, 0, 0, size.width, size.height, -1); // GLFW_DONT_CARE refresh rate
+            const actual = glfw.getVideoMode(monitor) catch return false;
+            return actual.width == size.width and actual.height == size.height;
+        }
+    }
+    return false;
+}
+
+extern "c" fn glfwGetMonitorWorkarea(monitor: *DesktopMonitor, x: *i32, y: *i32, w: *i32, h: *i32) void;
+
+/// Largest window content rectangle on the active monitor, excluding OS
+/// bars and window decorations. Independent of its fullscreen mode list.
+pub fn windowedWorkArea() ?[4]i32 {
+    if (no_glfw) return null;
+    const win = glfw_window orelse return null;
+    if (win.getMonitor() != null) return null;
+    const monitor = activeMonitor() orelse return null;
+    var area: [4]i32 = undefined;
+    glfwGetMonitorWorkarea(monitor, &area[0], &area[1], &area[2], &area[3]);
+    const frame = win.getFrameSize();
+    return .{ area[0] + frame[0], area[1] + frame[1], area[2] - frame[0] - frame[2], area[3] - frame[1] - frame[3] };
+}
+
+pub fn setWindowedSize(w: i32, h: i32) bool {
+    if (no_glfw) return false;
+    const area = windowedWorkArea() orelse return false;
+    if (w <= 0 or h <= 0 or w > area[2] or h > area[3]) return false;
+    const win = glfw_window orelse return false;
+    const pos = win.getPos();
+    win.setPos(std.math.clamp(pos[0], area[0], area[0] + area[2] - w), std.math.clamp(pos[1], area[1], area[1] + area[3] - h));
+    win.setSize(w, h);
+    return true;
 }
 
 /// Enable/disable vsync at runtime. The generated frame loop drains the
@@ -1885,6 +1992,9 @@ var pending_screenshot_buf: [1024:0]u8 = undefined;
 var has_pending_screenshot: bool = false;
 
 pub fn endFrame() void {
+    // Read (and clear) the preview's capture request every frame, even when a
+    // `--screenshot` takes this frame's slot below.
+    const preview_capture = preview_readback.takeCaptureRequest();
     // Queue the backbuffer capture (if requested) BEFORE the frame swap so
     // bgfx fulfils it for THIS frame's content — the scene + imgui overlay
     // just submitted. Requesting after `bgfx.frame()` (a separate empty
@@ -1900,9 +2010,19 @@ pub fn endFrame() void {
         const invalid_fb = bgfx.FrameBufferHandle{ .idx = INVALID_HANDLE };
         bgfx.requestScreenShot(invalid_fb, &pending_screenshot_buf);
         has_pending_screenshot = false;
+    } else if (preview_capture and !isSurfaceless()) {
+        // Socket-preview frame capture (labelle-bgfx#288), the same queued
+        // request (its readback blocks the render thread when fulfilled).
+        // bgfx keeps ONE screenshot request per framebuffer per frame, so a
+        // user `--screenshot` above wins and the preview skips this frame.
+        // `bgfx_callback.screenShot` routes it to `preview_readback.onCapture`
+        // by its path instead of writing a file.
+        const invalid_fb = bgfx.FrameBufferHandle{ .idx = INVALID_HANDLE };
+        bgfx.requestScreenShot(invalid_fb, preview_readback.capture_path.ptr);
     }
     _ = bgfx.frame(0);
     gfx.shaderMaterialFrameEnd();
+    gfx.gpuProfileFrameEnd();
     // The real per-frame submit (every platform's game loop ends here). The
     // extra `bgfx.frame` pumps in `captureHeadless` are readback waits, not
     // presented frames, so they are deliberately not counted (#182).
@@ -1910,7 +2030,7 @@ pub fn endFrame() void {
 }
 
 /// Capture the current backbuffer to a file (labelle-cli#227 screenshot
-/// support, mirroring raylib/sokol's `window.takeScreenshot`).
+/// support, the same `window.takeScreenshot` labelle-wgpu exposes).
 ///
 /// bgfx has no synchronous readback: `requestScreenShot` queues a capture
 /// that bgfx fulfils on the NEXT `bgfx.frame()` by invoking the active
@@ -1942,6 +2062,25 @@ pub fn takeScreenshot(path: [:0]const u8) void {
     @memcpy(pending_screenshot_buf[0 .. path.len + 1], path[0 .. path.len + 1]);
     has_pending_screenshot = true;
 }
+
+/// Socket-preview frame readback (labelle-bgfx#288). The generated `main.zig`
+/// drives this exactly as it drives labelle-raylib's `window.preview_pbo`: it
+/// `attach`es the `engine.Preview` vtable when `LABELLE_PREVIEW` connects,
+/// calls `frame()` once per frame before `endFrame`, and `deinit`s on exit.
+/// The name is kept for that shared codegen; bgfx reads the backbuffer back
+/// through `requestScreenShot`, not a GL PBO. See `preview_readback.zig`.
+pub const preview_pbo = struct {
+    pub const PreviewPboVtable = preview_readback.PreviewPboVtable;
+    pub const attach = preview_readback.attach;
+    pub const deinit = preview_readback.deinit;
+
+    /// Publish the newest finished capture and ask for the next one, at the
+    /// current backbuffer size in pixels.
+    pub fn frame() void {
+        const fb = framebufferSize();
+        preview_readback.frame(fb[0], fb[1]);
+    }
+};
 
 pub fn clearBackground(r: u8, g: u8, b: u8, a: u8) void {
     clear_color = @as(u32, r) << 24 | @as(u32, g) << 16 | @as(u32, b) << 8 | @as(u32, a);
@@ -2231,8 +2370,8 @@ test "surfaceResetTarget: only a positive, CHANGED live size resets the backbuff
     // where the cache kept the old geometry and the compositor scaled it.
     try testing.expectEqual([2]i32{ 1200, 2000 }, surfaceResetTarget(.{ 1200, 2000 }, .{ 2000, 1200 }).?);
     // A 180° flip under sensorLandscape keeps WxH: nothing to reset — the
-    // compositor handles the transform, and a same-size reset is the one sokol
-    // warns produces display artefacts.
+    // compositor handles the transform, and a same-size reset is known to
+    // produce display artefacts.
     try testing.expect(surfaceResetTarget(.{ 2000, 1200 }, .{ 2000, 1200 }) == null);
     // `surfaceLost` zeroes the cache precisely so a surface restored at the
     // SAME size still binds once.
@@ -2306,8 +2445,8 @@ test "window icon: setters are a quiet no-op with no window (every target)" {
     // game down. On macOS/Android/wasm the comptime gate folds them to nothing.
     try testing.expect(glfw_window == null);
     setWindowIconPng("not a png");
-    setWindowIconRgba(2, 2, &[_]u8{0} ** 16);
-    setWindowIconRgba(4, 4, &[_]u8{0} ** 4); // short buffer: rejected, not read past
+    setWindowIconRgba(2, 2, &@as([16]u8, @splat(0)));
+    setWindowIconRgba(4, 4, &@as([4]u8, @splat(0))); // short buffer: rejected, not read past
 }
 
 test "window icon: the embedded PNG fixture decodes and yields 32 + 16 frames" {
@@ -2377,4 +2516,47 @@ test "desktop cursor visibility changes GLFW mode without locking the pointer" {
     try std.testing.expect(native_cursor == null);
     clearCursorImage();
     try std.testing.expect(!isCursorOverWindow()); // hidden test window
+}
+
+test "monitor resolutions retain ultrawide modes and fold nonadjacent refresh variants" {
+    const Mode = struct { width: i32, height: i32, refresh: i32 };
+    const modes = [_]Mode{
+        .{ .width = 3440, .height = 1440, .refresh = 60 },
+        .{ .width = 1920, .height = 1080, .refresh = 60 },
+        .{ .width = 3440, .height = 1440, .refresh = 100 },
+    };
+    const sizes = try distinctResolutions(std.testing.allocator, &modes);
+    defer std.testing.allocator.free(sizes);
+    try std.testing.expectEqualSlices(Resolution, &.{ .{ .width = 3440, .height = 1440 }, .{ .width = 1920, .height = 1080 } }, sizes);
+}
+
+test "desktop monitor accepts an advertised fullscreen size and restores the selected window size" {
+    if (no_glfw) return error.SkipZigTest;
+    if (std.c.getenv("LABELLE_TEST_RESOLUTION_WINDOW") == null) return error.SkipZigTest;
+    try glfw.init();
+    defer glfw.terminate();
+    glfw.windowHint(.client_api, .no_api);
+    const win = try glfw.createWindow(320, 240, "Resolution test", null, null);
+    glfw_window = win;
+    defer {
+        win.destroy();
+        glfw_window = null;
+    }
+    const monitor = activeMonitor() orelse return error.MissingMonitor;
+    const mode = try glfw.getVideoMode(monitor);
+    const current: Resolution = .{ .width = mode.width, .height = mode.height };
+    const sizes = try monitorResolutions(std.testing.allocator);
+    defer std.testing.allocator.free(sizes);
+    try std.testing.expect(sizes.len > 0);
+    const selected = for (sizes) |size| {
+        if (std.meta.eql(size, current)) break size;
+    } else sizes[sizes.len - 1];
+    try std.testing.expect(setWindowedSize(400, 300));
+    setFullscreen(true);
+    defer setFullscreen(false);
+    try std.testing.expect(isFullscreen());
+    try std.testing.expect(!setFullscreenResolution(.{ .width = 1, .height = 1 }));
+    try std.testing.expect(setFullscreenResolution(selected));
+    setFullscreen(false);
+    try std.testing.expectEqual([2]i32{ 400, 300 }, windowedSize().?);
 }

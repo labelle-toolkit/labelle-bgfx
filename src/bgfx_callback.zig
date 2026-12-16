@@ -50,6 +50,8 @@ const bgfx = zbgfx.bgfx;
 
 const log = std.log.scoped(.bgfx);
 const shader_cache = @import("shader_cache.zig");
+/// Socket-preview captures arrive through `screenShot` too (labelle-bgfx#288).
+const preview_readback = @import("preview_readback.zig");
 
 // ── C ABI: bgfx_callback_interface_t / bgfx_callback_vtbl_t ────────────
 //
@@ -364,10 +366,25 @@ fn screenShot(
     size: u32,
     yflip: bool,
 ) callconv(.c) void {
-    _ = .{ _this, size };
-    const swap = needsChannelSwap(format);
+    _ = _this;
     const src: [*]const u8 = @ptrCast(data orelse return);
     if (width == 0 or height == 0) return;
+
+    // A socket-preview capture (labelle-bgfx#288), not a file: hand the pixels
+    // to the preview readback, which converts them for the engine's frame
+    // stream. Only the 8-bit formats bgfx reads backbuffers back as are
+    // understood; anything else is dropped rather than misread.
+    if (preview_readback.isCaptureRequest(std.mem.span(file_path))) {
+        const order: preview_readback.ChannelOrder = switch (format) {
+            .RGBA8 => .rgba,
+            .BGRA8 => .bgra,
+            else => return,
+        };
+        preview_readback.onCapture(width, height, pitch, order, src[0..size], yflip);
+        return;
+    }
+
+    const swap = needsChannelSwap(format);
 
     // Append the extension only when the caller has not already supplied it. A path too long for the
     // buffer is reported rather than silently truncated into a wrong filename.
@@ -391,7 +408,7 @@ fn screenShot(
     };
     defer _ = std.c.fclose(file);
 
-    var hdr = [_]u8{0} ** 18;
+    var hdr: [18]u8 = @splat(0);
     hdr[2] = 2; // uncompressed true-color
     hdr[12] = @truncate(width);
     hdr[13] = @truncate(width >> 8);
@@ -438,6 +455,20 @@ fn captureFrame(_this: *CallbackInterface, data: [*c]u8, size: u32) callconv(.c)
     _ = .{ _this, data, size };
 }
 
+/// bgfx API 175 hands parallelisable work (e.g. texture conversion) to the
+/// callback. This backend runs no job system, so the whole range runs inline
+/// on the calling thread, the same as zbgfx's `DefaultZigCallbackVTable`.
+fn parallelFor(
+    _this: *CallbackInterface,
+    num: u32,
+    grain: u32,
+    fce: *const zbgfx.callbacks.JobFn,
+    user_data: [*c]u8,
+) callconv(.c) void {
+    _ = .{ _this, grain };
+    fce(0, num, user_data);
+}
+
 /// The vtable itself. `const` + comptime-initialised so it lives in read-only
 /// data for the whole process — bgfx holds the pointer for the lifetime of the
 /// context and calls into it from the render thread.
@@ -454,6 +485,7 @@ const vtable: CallbackVtbl = .{
     .capture_begin = captureBegin,
     .capture_end = captureEnd,
     .capture_frame = captureFrame,
+    .parallel_for = parallelFor,
 };
 
 /// The interface object handed to `Init.callback`. A single mutable global (not
@@ -483,6 +515,12 @@ pub fn install(init: *bgfx.Init) void {
     // Same reasoning: the cache directory is set here, before bgfx's threads
     // exist, and only read by the callbacks after.
     shader_cache.configureForPlatform();
+    // A game material whose GLSL/ESSL fails to compile on the GPU is no longer
+    // a `Fatal.InvalidShader` abort (labelle-bgfx#171): the zbgfx fork traces
+    // the compiler log (see `traceVargs`) and reports the program as failed,
+    // and `shader_material.resolve` draws that material as a plain sprite. Set
+    // here because every init path calls `install` just before `bgfx.init`.
+    zbgfx.program_status.setNonFatalGlShaderErrors(true);
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
@@ -515,16 +553,16 @@ test "the pinned zbgfx keeps bgfx's 9-argument screen_shot, not the stale 8" {
     // Read through `zbgfx.callbacks` explicitly, not the local alias: the point
     // is to assert something about the DEPENDENCY, and going through the alias
     // would keep passing if someone quietly re-introduced a local transcription.
-    const params = @typeInfo(@typeInfo(@FieldType(zbgfx.callbacks.CCallbackVtblT, "screen_shot")).pointer.child).@"fn".params;
+    const params = @typeInfo(@typeInfo(@FieldType(zbgfx.callbacks.CCallbackVtblT, "screen_shot")).pointer.child).@"fn".param_types;
     try testing.expectEqual(@as(usize, 9), params.len);
-    try testing.expectEqual(bgfx.TextureFormat, params[5].type.?);
-    try testing.expectEqual(u32, params[7].type.?);
-    try testing.expectEqual(bool, params[8].type.?);
+    try testing.expectEqual(bgfx.TextureFormat, params[5].?);
+    try testing.expectEqual(u32, params[7].?);
+    try testing.expectEqual(bool, params[8].?);
     // `params[6]` is the pixel payload. bgfx types it `const void*`; zbgfx
     // spells that `[*c]u8`. Assert it is still a POINTER rather than pinning the
     // spelling, so an upstream tidy-up to `?*const anyopaque` does not fail a
     // test whose real subject is the argument ORDER.
-    try testing.expect(@typeInfo(params[6].type.?) == .pointer);
+    try testing.expect(@typeInfo(params[6].?) == .pointer);
 }
 
 test "the assert policy defaults to breaking and only 'continue' opts out" {

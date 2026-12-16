@@ -21,9 +21,9 @@
 /// interleaved-stereo i16 and hands it to the mixer supplied by `audio.zig`.
 const std = @import("std");
 
-const ma = @cImport({
-    @cInclude("miniaudio.h");
-});
+// miniaudio.h translated to Zig by the build (`addMiniaudioBindings` in
+// build.zig); Zig 0.17 removed `@cImport`.
+const ma = @import("miniaudio_c");
 
 /// Signature of the mixer the device drives on the audio thread — the shared
 /// `labelle-audio` device-sink callback (`out: []i16, channels: u8`). The
@@ -56,7 +56,7 @@ var mix_fn: ?MixFn = null;
 /// not used for control flow. Atomic because it's written from the audio
 /// thread. 32-bit on wasm, which has no 64-bit atomics without the atomics
 /// feature (the browser build is single-threaded; it wraps after ~25 h).
-const FrameCount = if (@import("builtin").cpu.arch.isWasm()) u32 else u64;
+const FrameCount = if (@import("builtin").target.cpu.arch.isWasm()) u32 else u64;
 var frames_mixed: std.atomic.Value(FrameCount) = std.atomic.Value(FrameCount).init(0);
 
 /// Audio-thread data callback. miniaudio hands us a frame budget and a

@@ -5,6 +5,7 @@
 const std = @import("std");
 const gfx_state = @import("state.zig");
 const bgfx = @import("zbgfx").bgfx;
+const program_status = @import("zbgfx").program_status;
 const core = @import("labelle-core");
 const shaders_data = @import("../shaders.zig");
 const texture_mod = @import("texture.zig");
@@ -138,6 +139,11 @@ var white_texture: bgfx.TextureHandle = .{ .idx = std.math.maxInt(u16) };
 /// Whether embedded shaders have been initialized.
 var shaders_initialized: bool = false;
 
+/// Set once the sprite program's GPU build has settled (`.ok` or `.failed`,
+/// labelle-bgfx#257), so `ensureShadersInitialized` reads its status, and logs a
+/// failure, once per context. Cleared by `shutdownPrograms`.
+var sprite_status_settled: bool = false;
+
 // ── YUV video program (GPU-side YUV→RGBA, perf/gpu-yuv-video) ───────────
 // A second program built from `vs_sprite` + `fs_yuv`: it samples three R8 plane
 // textures (Y full-res, U/V half-res) bound to `s_texY/U/V` and does the BT.601
@@ -170,6 +176,30 @@ pub fn isValidHandle(idx: u16) bool {
 pub fn isValidProgram(prog: bgfx.ProgramHandle) bool {
     return isValidHandle(prog.idx);
 }
+
+/// Whether the GPU rejected backend program `prog` (labelle-bgfx#257).
+///
+/// A valid handle is not enough on GL/GLES: bgfx compiles and links there on
+/// the render thread, a frame or two after `createProgram` returned the handle.
+/// `bgfx_callback.install` opts into non-fatal GL compile errors (#171), so a
+/// driver that rejects one of these prebuilt shaders no longer aborts through
+/// `Fatal.InvalidShader`; the program just reads `.failed` and draws nothing.
+/// `.pending` (not settled yet) counts as not rejected, as for game materials
+/// (`shader_material.programFailed`). Other renderers always report `.ok`.
+fn gpuRejected(prog: bgfx.ProgramHandle) bool {
+    // `program_status.get` reads an invalid handle as `.failed`, but an unbuilt
+    // program is the callers' own "unavailable" case, already logged.
+    return statusRejects(prog, program_status.get);
+}
+
+/// `gpuRejected` with the status lookup passed in, so the host tests can run it
+/// without a bgfx context.
+fn statusRejects(prog: bgfx.ProgramHandle, comptime status: fn (bgfx.ProgramHandle) program_status.Status) bool {
+    return isValidProgram(prog) and status(prog) == .failed;
+}
+
+/// Shared tail of the `err` lines below: where to find the compiler log.
+const compiler_log_hint = "a Debug build with LABELLE_BGFX_TRACE=1 prints the compiler log";
 
 /// The primary bgfx view — the backbuffer on a windowed run, or the offscreen
 /// capture framebuffer under `window.initHeadless` (labelle-bgfx#36). It is
@@ -275,6 +305,22 @@ fn initShaders() void {
 /// Ensure shaders are initialized before any rendering. Called from submit paths.
 pub fn ensureShadersInitialized() void {
     if (!shaders_initialized) initShaders();
+    if (shaders_initialized and !sprite_status_settled) checkSpriteProgramStatus();
+}
+
+/// Read the sprite program's GPU build outcome until it settles (#257). There
+/// is nothing to fall back to: every sprite, shape, text run and fallback draw
+/// uses this program. So a rejected one is logged at `err`, once, instead of
+/// the game silently drawing nothing.
+fn checkSpriteProgramStatus() void {
+    switch (program_status.get(sprite_program)) {
+        .pending => return,
+        .ok => {},
+        .failed => std.log.err("bgfx: the {s} sprite shader failed to compile or link on the GPU; sprites, shapes and text draw nothing ({s})", .{
+            @tagName(bgfx.getRendererType()), compiler_log_hint,
+        }),
+    }
+    sprite_status_settled = true;
 }
 
 /// Lazily build the YUV video program (`vs_sprite` + `fs_yuv`) and its three
@@ -335,18 +381,7 @@ fn initYuvProgram() void {
         // Tear down the whole group so we never cache a half-initialized program
         // (and never leak the program / the uniforms that DID create). Latch
         // yuv_failed like the other failure paths so we don't retry every frame.
-        if (isValidProgram(yuv_program)) bgfx.destroyProgram(yuv_program);
-        yuv_program = .{ .idx = std.math.maxInt(u16) };
-        if (isValidHandle(s_texY_uniform.idx)) bgfx.destroyUniform(s_texY_uniform);
-        if (isValidHandle(s_texU_uniform.idx)) bgfx.destroyUniform(s_texU_uniform);
-        if (isValidHandle(s_texV_uniform.idx)) bgfx.destroyUniform(s_texV_uniform);
-        if (isValidHandle(u_yuvOffsetGain_uniform.idx)) bgfx.destroyUniform(u_yuvOffsetGain_uniform);
-        if (isValidHandle(u_yuvCoeffs_uniform.idx)) bgfx.destroyUniform(u_yuvCoeffs_uniform);
-        s_texY_uniform = .{ .idx = std.math.maxInt(u16) };
-        s_texU_uniform = .{ .idx = std.math.maxInt(u16) };
-        s_texV_uniform = .{ .idx = std.math.maxInt(u16) };
-        u_yuvOffsetGain_uniform = .{ .idx = std.math.maxInt(u16) };
-        u_yuvCoeffs_uniform = .{ .idx = std.math.maxInt(u16) };
+        destroyYuvProgram();
         yuv_failed = true;
         return;
     }
@@ -364,9 +399,32 @@ pub fn ensureYuvProgram() bool {
         if (yuv_failed) return false;
         initYuvProgram();
     }
+    // The handle is valid right after `createProgram`; on GL/GLES the GPU's
+    // verdict comes a frame or two later (#257). A rejected program draws
+    // nothing, so latch it like a create failure: later clips take the CPU path.
+    if (yuv_initialized and gpuRejected(yuv_program)) {
+        std.log.err("bgfx: the {s} YUV video shader failed to compile or link on the GPU; new clips use the CPU YUV path ({s})", .{
+            @tagName(bgfx.getRendererType()), compiler_log_hint,
+        });
+        destroyYuvProgram();
+        yuv_failed = true;
+        return false;
+    }
     return yuv_initialized and isValidProgram(yuv_program) and
         isValidHandle(s_texY_uniform.idx) and isValidHandle(s_texU_uniform.idx) and isValidHandle(s_texV_uniform.idx) and
         isValidHandle(u_yuvOffsetGain_uniform.idx) and isValidHandle(u_yuvCoeffs_uniform.idx);
+}
+
+/// Destroy the YUV program and its uniforms, resetting them to invalid
+/// sentinels. Leaves `yuv_failed` to the caller.
+fn destroyYuvProgram() void {
+    if (isValidProgram(yuv_program)) bgfx.destroyProgram(yuv_program);
+    yuv_program = .{ .idx = std.math.maxInt(u16) };
+    inline for (.{ &s_texY_uniform, &s_texU_uniform, &s_texV_uniform, &u_yuvOffsetGain_uniform, &u_yuvCoeffs_uniform }) |u| {
+        if (isValidHandle(u.*.idx)) bgfx.destroyUniform(u.*);
+        u.* = .{ .idx = std.math.maxInt(u16) };
+    }
+    yuv_initialized = false;
 }
 
 // ── Material programs (curated per-draw effects, labelle-gfx#305) ──────────────
@@ -487,14 +545,21 @@ fn buildMaterialProgram(fs_data: []const u8) bgfx.ProgramHandle {
 /// `.pixel_water`). `texture.zig`'s comptime tripwire fails the build if core
 /// gains a curated effect neither list knows about.
 fn programForEffect(effect: MaterialEffect) bgfx.ProgramHandle {
+    const slot = programSlotForEffect(effect) orelse return .{ .idx = std.math.maxInt(u16) };
+    return slot.*;
+}
+
+/// The variable holding `effect`'s program, or null for `none` and effects this
+/// backend does not implement (see `programForEffect`).
+fn programSlotForEffect(effect: MaterialEffect) ?*bgfx.ProgramHandle {
     return switch (effect) {
-        .flash => flash_program,
-        .palette_swap => palette_program,
-        .dissolve => dissolve_program,
-        .outline => outline_program,
+        .flash => &flash_program,
+        .palette_swap => &palette_program,
+        .dissolve => &dissolve_program,
+        .outline => &outline_program,
         // `.none`, plus any effect this backend does not implement on the app's
         // core — a stray draw must never pick up an unrelated program.
-        else => .{ .idx = std.math.maxInt(u16) },
+        else => null,
     };
 }
 
@@ -563,7 +628,18 @@ pub fn ensureMaterialPrograms() bool {
 /// single failed effect degrades to a plain sprite while the others keep working.
 pub fn materialProgramReady(effect: MaterialEffect) bool {
     if (!ensureMaterialPrograms()) return false; // shared uniforms dead → all degrade
-    return isValidProgram(programForEffect(effect));
+    const slot = programSlotForEffect(effect) orelse return false;
+    // On GL/GLES the GPU's verdict comes a frame or two after the handle (#257).
+    // A rejected program draws nothing, so drop it: the handle goes invalid and
+    // this effect draws as a plain sprite until `shutdownPrograms` rebuilds it.
+    if (gpuRejected(slot.*)) {
+        std.log.err("bgfx: the {s} shader for material effect '{s}' failed to compile or link on the GPU; it draws as a plain sprite ({s})", .{
+            @tagName(bgfx.getRendererType()), @tagName(effect), compiler_log_hint,
+        });
+        bgfx.destroyProgram(slot.*);
+        slot.* = .{ .idx = std.math.maxInt(u16) };
+    }
+    return isValidProgram(slot.*);
 }
 
 fn destroyMaterialPrograms() void {
@@ -625,7 +701,7 @@ fn submitProgram(view: bgfx.ViewId, program: bgfx.ProgramHandle) void {
 // by `resetViewModes` from `window.beginFrame`) rather than once per process:
 // that stays correct across `bgfx.reset` and a recreated context (Android
 // surface loss, `shutdownPrograms`), and costs one call per view per frame.
-var sequential_views = std.StaticBitSet(256).initEmpty();
+var sequential_views: std.bit_set.Static(256) = .empty;
 
 fn ensureSequential(view: bgfx.ViewId) void {
     if (sequential_views.isSet(view)) return;
@@ -636,7 +712,7 @@ fn ensureSequential(view: bgfx.ViewId) void {
 /// Forget which views were put in `.Sequential` mode, so the next submit to
 /// each sets it again. Called at every frame start by `window.beginFrame`.
 pub fn resetViewModes() void {
-    sequential_views = std.StaticBitSet(256).initEmpty();
+    sequential_views = .empty;
 }
 
 // The guard for the above that cannot pass by luck. The defect was an
@@ -648,7 +724,7 @@ pub fn resetViewModes() void {
 // mocked renderer could not see a call site.
 test "program handles cross into C as u16, never as a by-value struct (labelle-bgfx#65)" {
     const info = @typeInfo(@TypeOf(bgfx_submit)).@"fn";
-    try std.testing.expectEqual(u16, info.params[1].type.?);
+    try std.testing.expectEqual(u16, info.param_types[1].?);
     // Count CODE lines that call it — a line whose first non-blank text is a
     // `//` comment (like this one) or a string literal is not a call site.
     const src = @embedFile("programs.zig");
@@ -825,6 +901,21 @@ pub fn ensurePostFxPrograms() bool {
         if (postfx_failed) return false;
         initPostFxPrograms();
     }
+    // On GL/GLES the GPU's verdict comes a frame or two after the handles
+    // (#257). Treat a rejected program like a create failure: tear the group
+    // down and latch, so every pass degrades to the passthrough blit.
+    if (postfx_initialized) {
+        inline for (.{ .{ "bloom", &bloom_program }, .{ "vignette", &vignette_program }, .{ "color_grade", &color_grade_program }, .{ "crt", &crt_program } }) |entry| {
+            if (gpuRejected(entry[1].*)) {
+                std.log.err("bgfx: the {s} post-fx shader '{s}' failed to compile or link on the GPU; the post-fx stack degrades to a no-op ({s})", .{
+                    @tagName(bgfx.getRendererType()), entry[0], compiler_log_hint,
+                });
+                destroyPostFxPrograms();
+                postfx_failed = true;
+                return false;
+            }
+        }
+    }
     return postfx_initialized;
 }
 
@@ -909,6 +1000,29 @@ test "straight-alpha states composite alpha as coverage, not srcA² (web canvas 
     const add_rgb = (STATE_BLEND_ADD >> bgfx.StateFlags_BlendShift) & 0xff;
     const want_add_rgb = (bgfx.StateFlags_BlendSrcAlpha | (bgfx.StateFlags_BlendOne << 4)) >> bgfx.StateFlags_BlendShift;
     try std.testing.expectEqual(want_add_rgb, add_rgb);
+}
+
+test "only a valid program the GPU reported failed counts as rejected (#257)" {
+    const Fake = struct {
+        fn pending(_: bgfx.ProgramHandle) program_status.Status {
+            return .pending;
+        }
+        fn ok(_: bgfx.ProgramHandle) program_status.Status {
+            return .ok;
+        }
+        fn failed(_: bgfx.ProgramHandle) program_status.Status {
+            return .failed;
+        }
+    };
+    const built = bgfx.ProgramHandle{ .idx = 3 };
+    const unbuilt = bgfx.ProgramHandle{ .idx = std.math.maxInt(u16) };
+    // Not settled yet: keep drawing, as game materials do.
+    try std.testing.expect(!statusRejects(built, Fake.pending));
+    try std.testing.expect(!statusRejects(built, Fake.ok));
+    try std.testing.expect(statusRejects(built, Fake.failed));
+    // `program_status.get` reads an invalid handle as `.failed`; that is the
+    // already-logged "never built" case, not a GPU rejection.
+    try std.testing.expect(!statusRejects(unbuilt, Fake.failed));
 }
 
 test "fullscreenQuad flip inverts V, preserving position and U" {
@@ -1053,35 +1167,12 @@ pub fn shutdownPrograms() void {
         white_texture = .{ .idx = std.math.maxInt(u16) };
     }
     shaders_initialized = false;
+    sprite_status_settled = false;
     resetViewModes();
 
     // YUV video program + its plane samplers participate in the same teardown,
     // so an Android surface cycle re-creates them lazily on the next video draw.
-    if (isValidProgram(yuv_program)) {
-        bgfx.destroyProgram(yuv_program);
-        yuv_program = .{ .idx = std.math.maxInt(u16) };
-    }
-    if (isValidHandle(s_texY_uniform.idx)) {
-        bgfx.destroyUniform(s_texY_uniform);
-        s_texY_uniform = .{ .idx = std.math.maxInt(u16) };
-    }
-    if (isValidHandle(s_texU_uniform.idx)) {
-        bgfx.destroyUniform(s_texU_uniform);
-        s_texU_uniform = .{ .idx = std.math.maxInt(u16) };
-    }
-    if (isValidHandle(s_texV_uniform.idx)) {
-        bgfx.destroyUniform(s_texV_uniform);
-        s_texV_uniform = .{ .idx = std.math.maxInt(u16) };
-    }
-    if (isValidHandle(u_yuvOffsetGain_uniform.idx)) {
-        bgfx.destroyUniform(u_yuvOffsetGain_uniform);
-        u_yuvOffsetGain_uniform = .{ .idx = std.math.maxInt(u16) };
-    }
-    if (isValidHandle(u_yuvCoeffs_uniform.idx)) {
-        bgfx.destroyUniform(u_yuvCoeffs_uniform);
-        u_yuvCoeffs_uniform = .{ .idx = std.math.maxInt(u16) };
-    }
-    yuv_initialized = false;
+    destroyYuvProgram();
     // Give the program one honest re-create attempt after a surface cycle.
     yuv_failed = false;
 
@@ -1204,30 +1295,27 @@ pub fn submitFlatTriangles(vertices: []const PosTexColorVertex) void {
     };
     bgfx.setViewTransform(active_view, &identity, &identity);
 
-    const total: u32 = @intCast(vertices.len);
-    var offset: u32 = 0;
-    while (offset < total) {
-        const remaining = total - offset;
-        const avail = bgfx.getAvailTransientVertexBuffer(remaining, &vertex_layout);
-        const chunk = transient_budget.nextTriangleChunk(remaining, avail) orelse {
-            noteTransientDrop("flat triangles", "vertex", remaining);
-            return;
-        };
+    const Sink = struct {
+        vertices: []const PosTexColorVertex,
+        pub fn avail(_: @This(), remaining: u32) u32 {
+            return bgfx.getAvailTransientVertexBuffer(remaining, &vertex_layout);
+        }
+        pub fn submit(self: @This(), offset: u32, chunk: u32) void {
+            var tvb: bgfx.TransientVertexBuffer = undefined;
+            bgfx.allocTransientVertexBuffer(&tvb, chunk, &vertex_layout);
 
-        var tvb: bgfx.TransientVertexBuffer = undefined;
-        bgfx.allocTransientVertexBuffer(&tvb, chunk, &vertex_layout);
+            const dest: [*]PosTexColorVertex = @ptrCast(@alignCast(tvb.data));
+            @memcpy(dest[0..chunk], self.vertices[offset..][0..chunk]);
 
-        const dest: [*]PosTexColorVertex = @ptrCast(@alignCast(tvb.data));
-        @memcpy(dest[0..chunk], vertices[offset..][0..chunk]);
-
-        bgfx.setTransientVertexBuffer(0, &tvb, 0, chunk);
-        // Bind 1x1 white texture so the shader computes: white * vertex_color = vertex_color
-        bgfx.setTexture(0, s_tex_uniform, white_texture, 0);
-        bgfx.setState(bgfx.StateFlags_WriteRgb | bgfx.StateFlags_WriteA | STATE_BLEND_ALPHA, 0);
-        submitProgram(active_view, sprite_program);
-
-        offset += chunk;
-    }
+            bgfx.setTransientVertexBuffer(0, &tvb, 0, chunk);
+            // Bind 1x1 white texture so the shader computes: white * vertex_color = vertex_color
+            bgfx.setTexture(0, s_tex_uniform, white_texture, 0);
+            bgfx.setState(bgfx.StateFlags_WriteRgb | bgfx.StateFlags_WriteA | STATE_BLEND_ALPHA, 0);
+            submitProgram(active_view, sprite_program);
+        }
+    };
+    const dropped = transient_budget.drainTriangles(@intCast(vertices.len), Sink{ .vertices = vertices });
+    if (dropped != 0) noteTransientDrop("flat triangles", "vertex", dropped);
 }
 
 /// Textured twin of `submitFlatTriangles`, chunked identically (#648).
@@ -1246,31 +1334,32 @@ pub fn submitTexturedTriangles(vertices: []const PosTexColorVertex, texture_hand
     };
     bgfx.setViewTransform(active_view, &identity, &identity);
 
-    const total: u32 = @intCast(vertices.len);
-    var offset: u32 = 0;
-    while (offset < total) {
-        const remaining = total - offset;
-        const avail = bgfx.getAvailTransientVertexBuffer(remaining, &vertex_layout);
-        const chunk = transient_budget.nextTriangleChunk(remaining, avail) orelse {
-            noteTransientDrop("textured triangles", "vertex", remaining);
-            return;
-        };
+    const Sink = struct {
+        vertices: []const PosTexColorVertex,
+        texture_handle: bgfx.TextureHandle,
+        pub fn avail(_: @This(), remaining: u32) u32 {
+            return bgfx.getAvailTransientVertexBuffer(remaining, &vertex_layout);
+        }
+        pub fn submit(self: @This(), offset: u32, chunk: u32) void {
+            var tvb: bgfx.TransientVertexBuffer = undefined;
+            bgfx.allocTransientVertexBuffer(&tvb, chunk, &vertex_layout);
 
-        var tvb: bgfx.TransientVertexBuffer = undefined;
-        bgfx.allocTransientVertexBuffer(&tvb, chunk, &vertex_layout);
+            const dest_ptr: [*]PosTexColorVertex = @ptrCast(@alignCast(tvb.data));
+            @memcpy(dest_ptr[0..chunk], self.vertices[offset..][0..chunk]);
 
-        const dest_ptr: [*]PosTexColorVertex = @ptrCast(@alignCast(tvb.data));
-        @memcpy(dest_ptr[0..chunk], vertices[offset..][0..chunk]);
-
-        bgfx.setTransientVertexBuffer(0, &tvb, 0, chunk);
-        // UINT32_MAX inherits the sampler flags stored when the texture was
-        // created. Zero overrides them with linear/wrap, defeating point uploads.
-        bgfx.setTexture(0, s_tex_uniform, texture_handle, std.math.maxInt(u32));
-        bgfx.setState(bgfx.StateFlags_WriteRgb | bgfx.StateFlags_WriteA | STATE_BLEND_ALPHA, 0);
-        submitProgram(active_view, sprite_program);
-
-        offset += chunk;
-    }
+            bgfx.setTransientVertexBuffer(0, &tvb, 0, chunk);
+            // UINT32_MAX inherits the sampler flags stored when the texture was
+            // created. Zero overrides them with linear/wrap, defeating point uploads.
+            bgfx.setTexture(0, s_tex_uniform, self.texture_handle, std.math.maxInt(u32));
+            bgfx.setState(bgfx.StateFlags_WriteRgb | bgfx.StateFlags_WriteA | STATE_BLEND_ALPHA, 0);
+            submitProgram(active_view, sprite_program);
+        }
+    };
+    const dropped = transient_budget.drainTriangles(
+        @intCast(vertices.len),
+        Sink{ .vertices = vertices, .texture_handle = texture_handle },
+    );
+    if (dropped != 0) noteTransientDrop("textured triangles", "vertex", dropped);
 }
 
 /// Submit an INDEXED textured triangle mesh through the sprite program — the

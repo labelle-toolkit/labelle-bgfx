@@ -27,7 +27,7 @@ pub const VideoBackend = struct {
         used: bool = false,
     };
 
-    var slots: [MAX]Slot = [_]Slot{.{}} ** MAX;
+    var slots: [MAX]Slot = @splat(.{});
     const alloc = std.heap.c_allocator;
 
     fn freeSlot() ?usize {
@@ -46,7 +46,7 @@ pub const VideoBackend = struct {
     pub fn openVideo(name: []const u8) u32 {
         const idx = freeSlot() orelse return 0;
         var urlbuf: [512]u8 = undefined;
-        const url = std.fmt.bufPrintSentinel(&urlbuf, "assets/{s}", .{name}, 0) catch return 0;
+        const url = std.mem.printSentinel(&urlbuf, "assets/{s}", .{name}, 0) catch return 0;
         const dec = web.VideoDecoder.open(url.ptr) orelse return 0;
         const ctx = dec.clockCtx();
         var pl = Player.init(alloc, dec, 0) catch return 0;
@@ -82,19 +82,16 @@ pub const VideoBackend = struct {
     pub fn drawVideoFullscreen(id: u32, fit_tag: u8) void {
         const s = slotPtr(id) orelse return;
         const size = s.player.decoder.intrinsicSize();
+        const surface = state.physicalSize();
+        if (surface[0] <= 0 or surface[1] <= 0) return;
         const r = web.fullscreenRects(
             fit_tag,
             if (size) |z| z.w else 0,
             if (size) |z| z.h else 0,
-            @floatFromInt(state.getDesignWidth()),
-            @floatFromInt(state.getDesignHeight()),
+            @floatFromInt(surface[0]),
+            @floatFromInt(surface[1]),
         );
-        state.setApplyFit(false);
-        defer state.setApplyFit(true);
-        s.player.drawRegion(
-            .{ .x = r.src.x, .y = r.src.y, .width = r.src.width, .height = r.src.height },
-            .{ .x = r.dest.x, .y = r.dest.y, .width = r.dest.width, .height = r.dest.height },
-        );
+        s.player.drawFullscreenRegion(r, surface);
     }
 
     pub fn isVideoPlaying(id: u32) bool {

@@ -32,7 +32,7 @@ const desktop = @import("desktop.zig");
 const android = @import("labelle_android").video;
 const android_audio = android;
 
-const is_android = builtin.abi == .android or builtin.abi == .androideabi;
+const is_android = builtin.target.abi == .android or builtin.target.abi == .androideabi;
 const Decoder = if (is_android) android.VideoDecoder else desktop.VideoDecoder;
 
 // Android asset access: the bgfx Android shell exposes the running
@@ -60,7 +60,7 @@ pub const VideoBackend = struct {
         music_id: u32 = 0, // 0 = no audio track / no audio backend
     };
 
-    var slots: [MAX]Slot = [_]Slot{.{}} ** MAX;
+    var slots: [MAX]Slot = @splat(.{});
     const alloc = heap.allocator;
 
     fn freeSlot() ?usize {
@@ -186,7 +186,7 @@ pub const VideoBackend = struct {
             }
         } else {
             var pathbuf: [512]u8 = undefined;
-            const path = std.fmt.bufPrint(&pathbuf, "assets/{s}", .{name}) catch return 0;
+            const path = std.mem.print(&pathbuf, "assets/{s}", .{name}) catch return 0;
             const info = desktop.probe(alloc, path) orelse return 0;
             const dec = desktop.VideoDecoder.open(alloc, path, info.w, info.h, info.fps) catch return 0;
             const pl = Player.init(alloc, dec, info.fps) catch return 0;
@@ -218,21 +218,18 @@ pub const VideoBackend = struct {
         const s = slotPtr(id) orelse return;
         // Crop/letterbox geometry lives in fit.zig (host-tested). cover
         // center-crops the source; contain letterboxes the dest; stretch fills.
+        const surface = state.physicalSize();
+        if (surface[0] <= 0 or surface[1] <= 0) return;
         const r = fit.fitRects(
             fit_tag,
             @floatFromInt(s.w),
             @floatFromInt(s.h),
-            @floatFromInt(state.getDesignWidth()),
-            @floatFromInt(state.getDesignHeight()),
+            @floatFromInt(surface[0]),
+            @floatFromInt(surface[1]),
         );
         // Backdrop: fill the framebuffer edge-to-edge (no aspect pillarbox);
         // bracket the toggle so other draws are unaffected.
-        state.setApplyFit(false);
-        defer state.setApplyFit(true);
-        s.player.drawRegion(
-            .{ .x = r.src.x, .y = r.src.y, .width = r.src.width, .height = r.src.height },
-            .{ .x = r.dest.x, .y = r.dest.y, .width = r.dest.width, .height = r.dest.height },
-        );
+        s.player.drawFullscreenRegion(r, surface);
     }
 
     pub fn isVideoPlaying(id: u32) bool {

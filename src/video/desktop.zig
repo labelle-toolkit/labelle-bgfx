@@ -41,7 +41,7 @@ extern "c" fn system(command: [*:0]const u8) c_int;
 /// ABI, not just `-msvc`: mingw-w64 exports `_popen`/`_pclose` from msvcrt as
 /// well (its `popen` is the alias, not the other way round), so one branch is
 /// correct for `windows-gnu` and `windows-msvc` alike.
-const is_windows = builtin.os.tag == .windows;
+const is_windows = builtin.target.os.tag == .windows;
 const popen = @extern(*const fn (command: [*:0]const u8, mode: [*:0]const u8) callconv(.c) ?*anyopaque, .{
     .name = if (is_windows) "_popen" else "popen",
     .library_name = "c",
@@ -57,7 +57,7 @@ const pclose = @extern(*const fn (stream: *anyopaque) callconv(.c) c_int, .{
 /// On POSIX there is no text/binary distinction — `"r"` is already binary — and
 /// `popen` validates the mode string, so macOS/BSD libc reject a `"b"` with
 /// EINVAL. Hence `"rb"` on Windows, `"r"` on POSIX (labelle-bgfx#29).
-const binary_read_mode: [*:0]const u8 = if (builtin.os.tag == .windows) "rb" else "r";
+const binary_read_mode: [*:0]const u8 = if (builtin.target.os.tag == .windows) "rb" else "r";
 
 /// Quote a path for safe interpolation into the command string libc
 /// `popen`/`system` hand to the platform shell, so paths with spaces (or shell
@@ -82,7 +82,7 @@ const binary_read_mode: [*:0]const u8 = if (builtin.os.tag == .windows) "rb" els
 fn shellQuote(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     var buf: std.ArrayList(u8) = .empty;
     errdefer buf.deinit(allocator);
-    if (builtin.os.tag == .windows) {
+    if (builtin.target.os.tag == .windows) {
         try buf.append(allocator, '"');
         var trailing_backslashes: usize = 0;
         for (path) |c| {
@@ -111,6 +111,34 @@ fn shellQuote(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     return buf.toOwnedSlice(allocator);
 }
 
+/// The packaging launcher may select private executables. Keep the directory
+/// in an environment expansion inside shell quotes so it is passed as data.
+fn videoCommand(
+    allocator: std.mem.Allocator,
+    comptime tool: []const u8,
+    comptime format: []const u8,
+    args: anytype,
+) ![:0]u8 {
+    const dir = std.c.getenv("LABELLE_VIDEO_BIN_DIR");
+    if (dir == null or dir.?[0] == 0)
+        return allocator.printSentinel(tool ++ " " ++ format, args, 0);
+
+    if (is_windows) {
+        // cmd.exe strips the outer pair after /c. The inner pair quotes
+        // the expanded executable path, which can contain spaces.
+        return allocator.printSentinel(
+            "\"\"%LABELLE_VIDEO_BIN_DIR%\\" ++ tool ++ ".exe\" " ++ format ++ "\"",
+            args,
+            0,
+        );
+    }
+    return allocator.printSentinel(
+        "\"$LABELLE_VIDEO_BIN_DIR/" ++ tool ++ "\" " ++ format,
+        args,
+        0,
+    );
+}
+
 /// Probe a clip's native pixel dimensions + frame rate via `ffprobe`, so the
 /// VideoBackend can open a video by name without the caller specifying a size.
 /// Returns null if ffprobe is unavailable or the output can't be parsed.
@@ -118,8 +146,8 @@ pub const Info = struct { w: u32, h: u32, fps: f32 };
 pub fn probe(allocator: std.mem.Allocator, path: []const u8) ?Info {
     const qpath = shellQuote(allocator, path) catch return null;
     defer allocator.free(qpath);
-    const cmd = std.fmt.allocPrintSentinel(allocator, "ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate " ++
-        "-of csv=p=0:s=x {s}", .{qpath}, 0) catch return null;
+    const cmd = videoCommand(allocator, "ffprobe", "-v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate " ++
+        "-of csv=p=0:s=x {s}", .{qpath}) catch return null;
     defer allocator.free(cmd);
     const stream = popen(cmd.ptr, "r") orelse return null;
     defer _ = pclose(stream);
@@ -167,7 +195,7 @@ pub const VideoDecoder = struct {
     /// non-zero (127 from `sh`). Output is redirected away so the probe is
     /// silent on a normal run.
     pub fn ffmpegAvailable() bool {
-        const version_cmd: [*:0]const u8 = if (builtin.os.tag == .windows)
+        const version_cmd: [*:0]const u8 = if (builtin.target.os.tag == .windows)
             "ffmpeg -version >NUL 2>&1"
         else
             "ffmpeg -version >/dev/null 2>&1";
@@ -179,7 +207,7 @@ pub const VideoDecoder = struct {
     pub fn generateTestClip(allocator: std.mem.Allocator, path: []const u8, w: u32, h: u32) !void {
         const qpath = try shellQuote(allocator, path);
         defer allocator.free(qpath);
-        const cmd = try std.fmt.allocPrintSentinel(allocator, "ffmpeg -hide_banner -loglevel error -y " ++
+        const cmd = try allocator.printSentinel("ffmpeg -hide_banner -loglevel error -y " ++
             "-f lavfi -i testsrc2=duration=6:size={d}x{d}:rate=24 " ++
             "-f lavfi -i sine=frequency=440:duration=6 " ++
             "-c:v libx264 -pix_fmt yuv420p -c:a aac -shortest {s}", .{ w, h, qpath }, 0);
@@ -196,8 +224,8 @@ pub const VideoDecoder = struct {
         defer allocator.free(qclip);
         const qwav = try shellQuote(allocator, wav_path);
         defer allocator.free(qwav);
-        const cmd = try std.fmt.allocPrintSentinel(allocator, "ffmpeg -hide_banner -loglevel error -y -i {s} " ++
-            "-vn -ar 48000 -ac 2 -c:a pcm_s16le {s}", .{ qclip, qwav }, 0);
+        const cmd = try videoCommand(allocator, "ffmpeg", "-hide_banner -loglevel error -y -i {s} " ++
+            "-vn -ar 48000 -ac 2 -c:a pcm_s16le {s}", .{ qclip, qwav });
         defer allocator.free(cmd);
         if (system(cmd.ptr) != 0) return error.FfmpegAudioExtractFailed;
     }
@@ -210,7 +238,7 @@ pub const VideoDecoder = struct {
     pub fn decodeAudioPcm(allocator: std.mem.Allocator, path: []const u8) ?[]i16 {
         const qpath = shellQuote(allocator, path) catch return null;
         defer allocator.free(qpath);
-        const cmd = std.fmt.allocPrintSentinel(allocator, "ffmpeg -hide_banner -loglevel error -i {s} -vn -f s16le -ar 48000 -ac 2 pipe:1", .{qpath}, 0) catch return null;
+        const cmd = videoCommand(allocator, "ffmpeg", "-hide_banner -loglevel error -i {s} -vn -f s16le -ar 48000 -ac 2 pipe:1", .{qpath}) catch return null;
         defer allocator.free(cmd);
         // BINARY read: raw s16le PCM. See `spawn` — a text-mode pipe on Windows
         // CRLF-translates and EOFs on the first 0x1A byte, corrupting/truncating
@@ -267,8 +295,8 @@ pub const VideoDecoder = struct {
         const qpath = try shellQuote(allocator, path);
         defer allocator.free(qpath);
         // Raw I420 (planar YUV 4:2:0): Y plane (w*h) then U then V (each cw*ch).
-        const cmd = try std.fmt.allocPrintSentinel(allocator, "ffmpeg -hide_banner -loglevel error -i {s} " ++
-            "-f rawvideo -pix_fmt yuv420p -s {d}x{d} pipe:1", .{ qpath, w, h }, 0);
+        const cmd = try videoCommand(allocator, "ffmpeg", "-hide_banner -loglevel error -i {s} " ++
+            "-f rawvideo -pix_fmt yuv420p -s {d}x{d} pipe:1", .{ qpath, w, h });
         defer allocator.free(cmd);
         // BINARY read: the pipe carries raw I420 frames. On Windows a text-mode
         // ("r") pipe does CRLF translation and treats the first 0x1A byte as EOF,
@@ -363,6 +391,36 @@ pub const VideoDecoder = struct {
         self.allocator.free(self.yuv);
     }
 };
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+test "probe uses the private ffprobe in a path with spaces" {
+    if (is_windows) return error.SkipZigTest;
+    const allocator = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDir(io, "private tools", .default_dir);
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "private tools/ffprobe",
+        .data = "#!/bin/sh\nprintf '%s\\n' 1920x1080x25/1\n",
+        .flags = .{ .permissions = .fromMode(0o755) },
+    });
+    const directory = try allocator.printSentinel(".zig-cache/tmp/{s}/private tools", .{tmp.sub_path}, 0);
+    defer allocator.free(directory);
+    const name = "LABELLE_VIDEO_BIN_DIR";
+    const saved = if (std.c.getenv(name)) |value| try allocator.printSentinel("{s}", .{std.mem.span(value)}, 0) else null;
+    defer if (saved) |value| allocator.free(value);
+    try std.testing.expectEqual(@as(c_int, 0), setenv(name, directory.ptr, 1));
+    defer if (saved) |value| {
+        _ = setenv(name, value.ptr, 1);
+    } else {
+        _ = unsetenv(name);
+    };
+    const info = probe(allocator, "unused.mp4") orelse return error.PrivateVideoProbeFailed;
+    try std.testing.expectEqual(Info{ .w = 1920, .h = 1080, .fps = 25 }, info);
+}
 
 test "decodeAudioPcm: decodes a clip's audio track to 48k stereo PCM" {
     const alloc = std.testing.allocator;

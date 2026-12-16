@@ -30,11 +30,9 @@
     // ── Run-loop style (the lifecycle splice, RFC §Q1) ──────────────────────
     // bgfx-desktop is a LOOP backend: the generated `main()` drives a
     // `while (!window.shouldQuit())` desktop loop (lifecycle/loop.zig +
-    // templates/desktop.txt), NOT the sokol-style init/frame/cleanup callbacks.
-    // Enum path: `use_callback_lifecycle = cfg.backend == .sokol or ...` is
-    // FALSE for bgfx-desktop. The manifest declares `.loop`, which the splice
-    // turns into `use_callback_lifecycle = (.loop == .callback) = false` —
-    // identical selection, now data-driven.
+    // templates/desktop.txt), NOT init/frame/cleanup callbacks. The manifest
+    // declares `.loop`, which the splice turns into
+    // `use_callback_lifecycle = (.loop == .callback) = false`.
     .loop_style = .loop,
 
     // ── Main-loop template ──────────────────────────────────────────────────
@@ -67,9 +65,9 @@
     // ── Section parameters ({{placeholder}}s the fragments need) ─────────────
     // The enum path passes a hardcoded struct to `renderSection`:
     // `gamepad_enabled`, `gamepad_hidapi`, `gui_enabled`. (Note `gui_enabled`
-    // is bgfx's spelling of the imgui-only predicate — sokol spells the same
-    // thing `with_imgui`.) The splice computes their values from cfg using the
-    // same predicates as the enum path and feeds only the declared set.
+    // is bgfx's spelling of the imgui-only predicate.) The splice computes
+    // their values from cfg using the same predicates as the enum path and
+    // feeds only the declared set.
     // `link_bgfx` takes no params (emitted verbatim).
     .params = .{
         .backend_dep = .{ "gamepad_enabled", "gamepad_hidapi", "gui_enabled" },
@@ -83,7 +81,7 @@
     .id = "labelle.bgfx",
 
     // Declared capabilities (#453) — what bgfx ACTUALLY supports, VERIFIED
-    // against the src/templates in this package (not copied from sokol):
+    // against the src/templates in this package:
     //   - `.android`            — templates/android.txt exists (the bgfx Android
     //                             backend, epic #296). NO wasm/ios templates, so
     //                             those platform caps are deliberately absent.

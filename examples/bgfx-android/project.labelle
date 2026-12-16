@@ -14,7 +14,7 @@
 // Build: `labelle generate --platform=android` then
 // `cd .labelle/bgfx_android && zig build` (produces the .so; CI's
 // android-example job). APK packaging, install and launch belong to the
-// `android` provider (labelle-android v0.2.0, labelle-cli >= v2.0.0); see
+// pinned `android` provider (labelle-android 0.8.0, CLI 5.0.0); see
 // README.md.
 .{
     .name = "example_bgfx_android",
@@ -33,7 +33,7 @@
     .backend_package = .{
         .name = "bgfx",
         .repo = "local:../..",
-        .version = "0.22.1",
+        .version = "0.44.0",
     },
     // Post-fx on the ANDROID example specifically (labelle-bgfx#122).
     //
@@ -67,11 +67,11 @@
         .{ .name = "effects", .order = 3, .space = .world },
         .{ .name = "hud", .order = 4, .space = .screen },
     },
-    .android = .{
-        .app_name = "LaBelle bgfx",
-        .package_name = "com.labelle.bgfx_demo",
-        .min_sdk_version = 28,
-        .target_sdk_version = 34,
+    .plugins = .{
+        .{ .name = "android", .repo = "github.com/labelle-toolkit/labelle-android", .version = "0.8.0" },
+    },
+    .provider_config = .{
+        .{ .package = "android", .file = "providers/android.json" },
     },
     // The generated build overrides the backend gfx module's core with THIS one
     // (build_fragments/backend_dep.txt), so this pin is what actually decides
@@ -89,9 +89,9 @@
     // prefers sibling checkouts (`../labelle-core`, …) when they exist and
     // says so ("built from LOCAL sources"). CI has no siblings and fetches
     // exactly these.
-    .core_version = "2.1.0",
-    .engine_version = "3.1.0",
-    .gfx_version = "2.2.0",
-    .labelle_version = "local:../../../labelle-cli",
-    .assembler_version = "local:../../../labelle-assembler",
+    .core_version = "3.0.0",
+    .engine_version = "5.1.1",
+    .gfx_version = "3.0.0",
+    .labelle_version = "5.0.0",
+    .assembler_version = "0.128.0",
 }

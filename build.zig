@@ -5,8 +5,7 @@ const builtin = @import("builtin");
 // the native_app_glue locator (`nativeAppGlueDir`). This is the reason the
 // `labelle_android` dependency is EAGER (`b.dependency`, never
 // `lazyDependency`): a `build.zig`-level `@import` of a dependency's build
-// script resolves on every build, desktop and wasm included — the same
-// mechanism `labelle-sokol/build.zig` uses for sokol's `emLinkStep`.
+// script resolves on every build, desktop and wasm included.
 const labelle_android = @import("labelle_android");
 // Which emsdk a wasm build uses (external EMSDK vs the emsdk package, #159).
 const emsdk_source = @import("emsdk_source.zig");
@@ -16,11 +15,97 @@ const emsdk_source = @import("emsdk_source.zig");
 const build_hook = @import("backend.hook.zig");
 // SDL2 link + the one-line "SDL2 not found" failure (labelle-cli#471 S2).
 const sdl2_link = @import("sdl2_link.zig");
+// Whether `LABELLE_SDL2_LIB` is honoured: Windows target + host, same arch.
+const sdl2_env = @import("sdl2_env.zig");
+// C header → Zig bindings. Zig 0.17 removed `@cImport`; translate-c is the
+// `translate_c` package now (Aro-based), driven from the build graph.
+const Translator = @import("translate_c").Translator;
+
+/// Zig bindings for a C header, wired onto `mod` as the import `import_name`.
+/// This is what `@cImport(@cInclude(...))` did inside the Zig source before
+/// Zig 0.17; the source now does `@import(import_name)`.
+///
+/// `@cImport` took its include paths and macros from the module that
+/// contained it. A translate-c run does not: it gets its own, so every path
+/// and macro the header needs is repeated here. `system_includes` is the
+/// target's libc headers where Zig ships none (NDK sysroot on Android,
+/// emscripten sysroot on wasm); empty on desktop.
+const CBindings = struct {
+    import_name: []const u8,
+    header: std.Build.LazyPath,
+    include_dir: std.Build.LazyPath,
+    system_includes: []const std.Build.LazyPath = &.{},
+    macros: []const []const u8 = &.{},
+    /// Steps that must run before the header is translated (the emsdk setup
+    /// that populates the emscripten sysroot).
+    wait_for: ?*std.Build.Step = null,
+};
+
+fn addCBindings(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    c: CBindings,
+) void {
+    const t: Translator = .init(b.dependency("translate_c", .{}), .{
+        .name = c.import_name,
+        .c_source_file = c.header,
+        .target = target,
+        .optimize = optimize,
+    });
+    t.addIncludePath(c.include_dir);
+    for (c.system_includes) |p| t.addSystemIncludePath(p);
+    for (c.macros) |m| t.defineCMacro(m, null);
+    if (c.wait_for) |step| t.run.step.dependOn(step);
+    mod.addImport(c.import_name, t.mod);
+}
+
+/// `stb_c`: stb_image + stb_truetype declarations (`src/stb_shim.h`), imported
+/// by `src/gfx/texture.zig`. The implementations are the `stb_*_impl.c` TUs.
+fn addStbBindings(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    system_includes: []const std.Build.LazyPath,
+    wait_for: ?*std.Build.Step,
+) void {
+    addCBindings(b, mod, target, optimize, .{
+        .import_name = "stb_c",
+        .header = b.path("src/stb_shim.h"),
+        .include_dir = b.path("src"),
+        .system_includes = system_includes,
+        .wait_for = wait_for,
+    });
+}
+
+/// `miniaudio_c`: miniaudio's declarations, imported by `src/audio_device.zig`.
+/// `macros` must be the ones `miniaudio.c` is compiled with: they select the
+/// backends, and with them the layout of `ma_device`.
+fn addMiniaudioBindings(
+    b: *std.Build,
+    mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.lang.Optimize,
+    system_includes: []const std.Build.LazyPath,
+    macros: []const []const u8,
+    wait_for: ?*std.Build.Step,
+) void {
+    addCBindings(b, mod, target, optimize, .{
+        .import_name = "miniaudio_c",
+        .header = b.path("libs/miniaudio/miniaudio.h"),
+        .include_dir = b.path("libs/miniaudio"),
+        .system_includes = system_includes,
+        .macros = macros,
+        .wait_for = wait_for,
+    });
+}
 
 /// True when `t` is a native desktop OS (matches the shared sdl_gamepad source's
 /// comptime `is_desktop`): only there are the SDL `extern`s referenced and SDL
-/// must be linked. Android/iOS/wasm are excluded. Mirrors `targetIsDesktop` in
-/// the raylib/sokol backend build.zig.
+/// must be linked. Android/iOS/wasm are excluded. Same as `targetIsDesktop` in
+/// labelle-wgpu's build.zig.
 fn targetIsDesktop(t: std.Target) bool {
     if (t.abi == .android or t.abi == .androideabi) return false;
     if (t.cpu.arch.isWasm()) return false;
@@ -33,19 +118,61 @@ fn targetIsDesktop(t: std.Target) bool {
 /// macOS Homebrew SDL2 library path for a NATIVE macOS host build (Zig does
 /// not search Homebrew by default). Returns null when cross-compiling or on
 /// Linux/Windows (system search resolves SDL2). No include path is needed —
-/// sdl_gamepad uses `extern fn`. Mirrors raylib/sokol's `sdlLibPath`.
-fn sdlLibPath(io: std.Io, target_os: std.Target.Os.Tag, host_os: std.Target.Os.Tag) ?[]const u8 {
+/// sdl_gamepad uses `extern fn`. Same as labelle-wgpu's `sdlLibPath`.
+fn sdlLibPath(b: *std.Build, target_os: std.Target.Os.Tag, host_os: std.Target.Os.Tag) ?[]const u8 {
     if (target_os != .macos or host_os != .macos) return null;
-    if (dirExists(io, "/opt/homebrew/lib")) return "/opt/homebrew/lib";
-    if (dirExists(io, "/usr/local/lib")) return "/usr/local/lib";
+    if (dirExists(b, "/opt/homebrew/lib")) return "/opt/homebrew/lib";
+    if (dirExists(b, "/usr/local/lib")) return "/usr/local/lib";
     return null;
 }
 
-fn dirExists(io: std.Io, path: []const u8) bool {
+/// Host filesystem probe at configure time. Zig 0.17 caches the configure
+/// result, so a probe whose answer shapes the graph has to be declared. The
+/// declared form (`b.dependOnDirectoryMetadata`) fails the configure with
+/// `FileSystemFailure` when the path does not exist, which is exactly the
+/// case being asked about, so the probe poisons the configure cache instead:
+/// build() runs again on the next `zig build`, as it did on every 0.16 build.
+fn dirExists(b: *std.Build, path: []const u8) bool {
+    b.graph.poisonCache();
     // Reuse the build graph's `Io` rather than spinning up a fresh
     // `std.Io.Threaded` (thread pool) per probe.
-    std.Io.Dir.accessAbsolute(io, path, .{}) catch return false;
+    std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch return false;
     return true;
+}
+
+/// An environment variable the configure logic branches on. The configure
+/// cache key (Zig 0.17) holds the `-D` options and the target, NOT the
+/// environment, so a cached configuration would keep answering with the
+/// value from the run that produced it. There is no "depend on this
+/// variable" declaration, so reading one poisons the configure cache.
+fn configureEnv(b: *std.Build, key: []const u8) ?[]const u8 {
+    b.graph.poisonCache();
+    return b.graph.environ_map.get(key);
+}
+
+/// Absolute path of `sub_path` inside the fetched package `dep`, as a string
+/// known at configure time. This is what `dep.path(sub_path).getPath(b)` gave
+/// before Zig 0.17 removed `LazyPath.getPath`. Only for a place that cannot
+/// take a `LazyPath`: an environment variable's value (EM_CONFIG). Everything
+/// else passes `dep.path(...)` to the step, which resolves it at make time.
+///
+/// A package root is relative to the directory `zig build` runs in (packages
+/// live in the project's `zig-pkg/`), so it is made absolute here: the value
+/// is read by child processes whose working directory is not ours to assume.
+fn depPathString(b: *std.Build, dep: *std.Build.Dependency, sub_path: []const u8) []const u8 {
+    const arena = b.graph.arena;
+    const joined = dep.builder.root.join(arena, sub_path) catch @panic("OOM");
+    const rel = joined.toString(arena) catch @panic("OOM");
+    if (std.fs.path.isAbsolute(rel)) return rel;
+    const cwd = std.process.currentPathAlloc(b.graph.io, arena) catch |err|
+        std.debug.panic("cannot resolve the working directory for '{s}': {t}", .{ rel, err });
+    return b.pathResolve(&.{ cwd, rel });
+}
+
+/// Whether `LABELLE_SDL2_LIB` is honoured for `target`: a Windows target on
+/// a Windows host of the same CPU arch (see `sdl2_env.honoursEnv`).
+fn honorSdl2Env(target: std.Target) bool {
+    return sdl2_env.honoursEnv(sdl2_env.Platform.of(target), sdl2_env.Platform.of(builtin.target));
 }
 
 pub fn build(b: *std.Build) void {
@@ -71,7 +198,8 @@ pub fn build(b: *std.Build) void {
         return;
     }
 
-    // Desktop gamepad source toggle (core#28 slice 5), mirroring raylib/sokol.
+    // Desktop gamepad source toggle (core#28 slice 5); labelle-wgpu uses the
+    // same option names and defaults.
     // When true (default, `.gamepad = .auto`), the shared windowless-SDL desktop
     // gamepad source is wired into `input` and SDL2 is linked on desktop, so the
     // input getters route through SDL's HIDAPI drivers (which decode Switch-mode
@@ -122,9 +250,8 @@ pub fn build(b: *std.Build) void {
     // Zig's bundled libc++ `stdlib.h` pulls in `ldiv_t`/`lldiv` from the
     // *system* C `stdlib.h`, which lives in the Android NDK sysroot — not
     // in Zig's tree. Without these include paths bx/bgfx/bimg fail to
-    // compile for Android (`unknown type name 'ldiv_t'`). Mirror the
-    // sokol-Android plumbing in `src/templates/build_zig.txt`. Gated on
-    // the Android ABI so desktop/cross builds are untouched.
+    // compile for Android (`unknown type name 'ldiv_t'`). Gated on the
+    // Android ABI so desktop/cross builds are untouched.
     //
     // The same `usr/include` path also exposes `android/native_window.h`
     // (for `ANativeWindow`) — phase 3 will compile the NativeActivity
@@ -142,6 +269,11 @@ pub fn build(b: *std.Build) void {
     // `backend.hook.zig` rule; this file used to take the greatest dir and
     // only then check it, so a stray/partial install could shadow a valid
     // older NDK).
+    //
+    // `resolveNdk` reads ANDROID_NDK_HOME / ANDROID_HOME and probes the NDK on
+    // disk. Neither is part of Zig 0.17's configure cache key, so an Android
+    // configure is never cached (see `configureEnv`).
+    if (is_android) b.graph.poisonCache();
     const ndk: ?labelle_android.NdkPaths = if (is_android) labelle_android.resolveNdk(b, target, .{}) else null;
     if (ndk != null) {
         // zbgfx builds three separate static libs — `bx`, `bimg`, and
@@ -171,34 +303,39 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     gfx_mod.addImport("zbgfx", zbgfx_mod);
-    // `@cInclude("stb_shim.h")` in gfx/texture.zig needs src/ on the
-    // include path to find stb_shim.h → stb_image.h.
+    // The stb C TUs below include stb_image.h / stb_truetype.h from src/.
     gfx_mod.addIncludePath(b.path("src"));
+    // `stb_c` for gfx/texture.zig: stb_shim.h translated to Zig. On Android
+    // the translation needs the NDK sysroot for Bionic's headers.
+    const ndk_includes: []const std.Build.LazyPath = if (ndk) |n|
+        &.{ b.graph.cwdRelativePath(n.inc_common), b.graph.cwdRelativePath(n.inc_arch) }
+    else
+        &.{};
+    addStbBindings(b, gfx_mod, target, optimize, b.graph.arena.dupe(std.Build.LazyPath, ndk_includes) catch @panic("OOM"), null);
 
-    // Android: stb_image_impl.c (and the translate-c `@cImport` of
-    // stb_shim.h in gfx/texture.zig) need the NDK sysroot system-includes
+    // Android: stb_image_impl.c (like the translation of
+    // stb_shim.h above) needs the NDK sysroot system-includes
     // to find Bionic's <stdlib.h>/<string.h> etc., exactly like the
     // bgfx/bx/bimg C++ compile above. Apply the SAME `addAndroidSysroot`
     // helper. This MUST run BEFORE `addCSourceFile` so the include paths
     // are attached when the consuming Compile step collects translation
-    // units (mirrors the ordering in the sokol backend's build.zig). On
-    // desktop the system libc headers resolve without extra wiring.
-    // (bgfx is desktop + Android only — no wasm/emsdk path, unlike sokol.)
+    // units. On desktop the system libc headers resolve without extra
+    // wiring. (The wasm build wires its emsdk sysroot in `buildWasm`.)
     if (ndk != null) _ = labelle_android.addAndroidSysroot(b, gfx_mod, target);
 
     // stb_image implementation TU — defines STB_IMAGE_IMPLEMENTATION +
     // STBI_NO_STDIO and includes stb_image.h. This is what gives the bgfx
-    // backend PNG decoding at parity with the sokol/raylib backends.
+    // backend its PNG decoding.
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = &.{} });
     // stb_truetype implementation TU — the TTF/OTF baker behind
     // `gfx/font.zig`'s `decodeFont`. Same shape as stb_image above: a
     // single-header C lib with its implementation macro in a dedicated
     // `_impl.c`, while `stb_shim.h` pulls the declarations into the
-    // translate-c `@cImport`. Mirrors the sokol backend's wiring.
+    // `stb_c` bindings.
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_truetype_impl.c"), .flags = &.{} });
 
     // Shared windowless-SDL desktop gamepad source (core#28). One copy lives
-    // in `backends/sdl_gamepad/`; the raylib, sokol AND bgfx desktop backends
+    // in `backends/sdl_gamepad/`; the desktop backends (bgfx, wgpu)
     // route their gamepad state/hotplug through it so the Switch/8BitDo raw-HID
     // handshake GLFW can't decode is handled once. Imported under the
     // `sdl_gamepad` key by `input.zig`. We unify labelle-core onto it (it
@@ -208,8 +345,8 @@ pub fn build(b: *std.Build) void {
     // Gated on `gamepad_enabled` AND a desktop target: when opted out OR on a
     // non-desktop target (Android/iOS/wasm), the sub-package is not resolved as
     // a dependency, so nothing pulls SDL into the graph and we don't require
-    // `labelle_sdl_gamepad` to be staged where it's never used. (Unlike
-    // raylib/sokol, bgfx routes Linux desktop through SDL too — it has no
+    // `labelle_sdl_gamepad` to be staged where it's never used. (bgfx
+    // routes Linux desktop through SDL too — it has no
     // labelle-core udev/evdev route wired into `input`; the GLFW path is the
     // only non-SDL fallback, used on `.gamepad = .none`.)
     const sdl_gp_mod: ?*std.Build.Module = if (gamepad_enabled and !is_android and targetIsDesktop(target.result)) blk: {
@@ -255,26 +392,28 @@ pub fn build(b: *std.Build) void {
     // gates every SDL `extern` behind a comptime desktop check, so
     // Android/iOS/wasm builds reference no SDL symbols and pull no SDL. No
     // `@cImport`/include path is needed (the source uses `extern fn`); only the
-    // link + (on macOS Homebrew) the library path matters. Mirrors raylib/sokol.
+    // link + (on macOS Homebrew) the library path matters. labelle-wgpu
+    // wires it the same way.
     if (sdl_gp_mod != null) {
         input_mod.link_libc = true;
-        if (sdlLibPath(b.graph.io, target.result.os.tag, builtin.target.os.tag)) |p| {
-            input_mod.addLibraryPath(.{ .cwd_relative = p });
+        if (sdlLibPath(b, target.result.os.tag, builtin.target.os.tag)) |p| {
+            input_mod.addLibraryPath(b.graph.cwdRelativePath(p));
         }
         // Windows: Zig has no default SDL2 search path for the MinGW
         // (`windows-gnu`) toolchain, so honor `LABELLE_SDL2_LIB` — the dir
         // holding the import lib (`libSDL2.dll.a`). `SDL2.dll` must be on PATH
-        // (or beside the exe) at runtime. Gated on the TARGET os only, so it
-        // also applies when cross-compiling to Windows from a non-Windows host.
+        // (or beside the exe) at runtime. Honoured only on a Windows host of
+        // the same CPU arch (`honorSdl2Env`); a cross-compile to Windows, to
+        // another OS or another arch, keeps Zig's default lookup.
         // When SDL2 is missing there, the build fails with one line
         // (`sdl2_link.missing_message`) instead of a linker error.
-        sdl2_link.link(b, input_mod, .{ .honor_env = target.result.os.tag == .windows });
+        sdl2_link.link(b, input_mod, .{ .honor_env = honorSdl2Env(target.result) });
     }
 
     // Shared Android gamepad source (#310 Stage 4): the per-device STATE
     // machine (`android_gamepad_state.zig`, #250) and the InputManager JNI
-    // DETECTION glue (`android_gamepad_jni.c`, #248), shared with the sokol
-    // backend via the `../android_gamepad` sub-package. `input.zig` imports the
+    // DETECTION glue (`android_gamepad_jni.c`, #248), from the shared
+    // `../android_gamepad` sub-package. `input.zig` imports the
     // state module under `android_gamepad` (mapping + quirk + per-device button/
     // axis state) on every target — its Android-only `extern`/`@export` symbols
     // are gated internally, so off Android nothing is referenced. On Android we
@@ -313,7 +452,7 @@ pub fn build(b: *std.Build) void {
     // and `window_mod` so they reference one module instance.
     const core_dep = b.dependency("labelle_core", .{ .target = target, .optimize = optimize });
     const core_mod = if (b.option([]const u8, "core-source", "Path to labelle-core src/root.zig for unreleased contract integration")) |path|
-        b.createModule(.{ .root_source_file = .{ .cwd_relative = path }, .target = target, .optimize = optimize })
+        b.createModule(.{ .root_source_file = b.graph.cwdRelativePath(path), .target = target, .optimize = optimize })
     else
         core_dep.module("labelle-core");
     if (sdl_gp_mod) |m| m.addImport("labelle_core", core_mod);
@@ -336,6 +475,15 @@ pub fn build(b: *std.Build) void {
         const gfx_lib_dep = b.dependency("labelle_gfx", .{ .target = target, .optimize = optimize });
         const m = gfx_lib_dep.module("labelle-gfx");
         m.addImport("labelle-core", core_mod); // unify the core diamond onto bgfx's pin
+        // labelle-gfx's sub-packages that import core by name (camera) must
+        // follow, or the compile holds two `labelle-core` modules. With two
+        // different core releases that only cost a second copy; when both
+        // resolve to the same source tree (`zig build --fork=<core checkout>`,
+        // which replaces every core version in the graph) Zig rejects it:
+        // "file exists in modules 'labelle_core' and 'labelle-core'".
+        for (m.import_table.values()) |sub| {
+            if (sub.import_table.contains("labelle-core")) sub.addImport("labelle-core", core_mod);
+        }
         break :blk m;
     };
 
@@ -391,7 +539,7 @@ pub fn build(b: *std.Build) void {
     audio_mod.addImport("labelle_android", labelle_android_mod);
     if (!is_android) {
         // ── miniaudio playback device (#297) — desktop only ─────────
-        wireMiniaudio(b, audio_mod, target.result.os.tag);
+        wireMiniaudio(b, audio_mod, target, optimize);
         // Desktop `loadMusicAsset` decodes MP3/OGG/WAV and resamples to the
         // device rate in-process (#213).
         audio_mod.addImport("labelle-audio-decode", labelle_audio_decode_mod);
@@ -525,6 +673,7 @@ pub fn build(b: *std.Build) void {
     shader_probe.root_module.addImport("gfx", gfx_mod);
     shader_probe.root_module.addImport("window", window_mod);
     shader_probe.root_module.addImport("labelle-core", core_mod);
+    shader_probe.root_module.addImport("zbgfx", zbgfx_mod);
     shader_probe.root_module.linkLibrary(bgfx_artifact);
     if (glfw_artifact) |a| shader_probe.root_module.linkLibrary(a);
     if (target.result.os.tag == .windows) {
@@ -751,7 +900,7 @@ pub fn build(b: *std.Build) void {
         fn make(
             bb: *std.Build,
             tgt: std.Build.ResolvedTarget,
-            opt: std.builtin.OptimizeMode,
+            opt: std.lang.Optimize,
             zbgfx_m: *std.Build.Module,
             gfx_m: *std.Build.Module,
             window_m: *std.Build.Module,
@@ -824,7 +973,7 @@ pub fn build(b: *std.Build) void {
         fn make(
             bb: *std.Build,
             tgt: std.Build.ResolvedTarget,
-            opt: std.builtin.OptimizeMode,
+            opt: std.lang.Optimize,
             zbgfx_m: *std.Build.Module,
             gfx_m: *std.Build.Module,
             gfx_lib_m: *std.Build.Module,
@@ -900,6 +1049,12 @@ pub fn build(b: *std.Build) void {
     const web_command_keys_run = b.addRunArtifact(web_command_keys);
     test_step.dependOn(&web_command_keys_run.step);
     b.step("test-web-command-keys", "Test browser save/load shortcut routing").dependOn(&web_command_keys_run.step);
+    const android_text_keys = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("src/android_text_keys.zig"),
+        .target = host_target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(android_text_keys).step);
 
     const shader_material_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("src/shader_material_tests.zig"),
@@ -961,6 +1116,21 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&frame_counter_run.step);
     b.step("test-frame-counter", "Test the labelle_bgfx_frames_presented counter (#182)").dependOn(&frame_counter_run.step);
 
+    // ── Unit tests for the socket-preview frame readback (#288) ──
+    // `src/preview_readback.zig` is pure Zig (no bgfx import): the capture
+    // conversion and the attach/frame/capture/publish state machine run on
+    // the host against a fake `engine.Preview` vtable.
+    const preview_readback_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/preview_readback.zig"),
+            .target = host_target,
+            .optimize = optimize,
+        }),
+    });
+    const preview_readback_run = b.addRunArtifact(preview_readback_tests);
+    test_step.dependOn(&preview_readback_run.step);
+    b.step("test-preview-readback", "Test the socket-preview frame readback (#288)").dependOn(&preview_readback_run.step);
+
     // ── Unit tests for browser touch-identifier keys (#187) ──
     // `src/touch_key.zig` is pure Zig; input.zig only reaches it on wasm, so
     // test it as its own root on the host rather than through input.zig.
@@ -986,6 +1156,35 @@ pub fn build(b: *std.Build) void {
         }),
     });
     test_step.dependOn(&b.addRunArtifact(gui_pointer_tests).step);
+
+    // ── Unit tests for the Android touch feed (#145) ──
+    // `src/android_touch.zig` is pure Zig: which motion actions reach the
+    // touch state (hover does not) and which finger is the primary pointer
+    // (by id). android_input_event.zig only builds for Android, so test the
+    // logic as its own root on the host.
+    const android_touch_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/android_touch.zig"),
+            .target = host_target,
+            .optimize = optimize,
+        }),
+    });
+    const android_touch_run = b.addRunArtifact(android_touch_tests);
+    test_step.dependOn(&android_touch_run.step);
+    b.step("test-android-touch", "Test the Android touch feed: hover ignored, primary pointer by id (#145)").dependOn(&android_touch_run.step);
+
+    // ── Unit tests for the desktop pointer and button events (labelle-engine#938) ──
+    // `src/desktop_pointer.zig` is pure Zig: which position is in effect (the
+    // OS pointer, or one sent to the window as an event) and a frame's button
+    // edges. input.zig's GLFW path needs a window, so test it as its own root.
+    const desktop_pointer_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/desktop_pointer.zig"),
+            .target = host_target,
+            .optimize = optimize,
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(desktop_pointer_tests).step);
 
     // ── Unit tests for the browser touch callbacks (#202) ──
     // `src/web_touch.zig` is the touch state machine input.zig's wasm-only
@@ -1037,9 +1236,10 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&shader_cache_run.step);
     b.step("test-shader-cache", "Run the persistent shader cache tests").dependOn(&shader_cache_run.step);
 
-    // Per-material draw/pixel diagnostics and their device knobs (#217).
+    // Per-material draw/pixel diagnostics, GPU stats for `--profile`, and
+    // their device knobs (#217).
     const material_diag_step = b.step("test-material-diagnostics", "Run the material diagnostics tests");
-    inline for (.{ "src/gfx/material_diagnostics.zig", "src/gfx/device_knobs.zig" }) |path| {
+    inline for (.{ "src/gfx/material_diagnostics.zig", "src/gfx/device_knobs.zig", "src/gfx/gpu_stats.zig" }) |path| {
         const t = b.addTest(.{
             .root_module = b.createModule(.{
                 .root_source_file = b.path(path),
@@ -1104,7 +1304,13 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     }) });
     test_step.dependOn(&b.addRunArtifact(sdl2_link_tests).step);
-    sdl2_link.addCheckStep(b, target, sdl_gp_mod != null, .{ .honor_env = target.result.os.tag == .windows });
+    const sdl2_env_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("sdl2_env.zig"),
+        .target = host_target,
+        .optimize = optimize,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(sdl2_env_tests).step);
+    sdl2_link.addCheckStep(b, target, sdl_gp_mod != null, .{ .honor_env = honorSdl2Env(target.result) });
 
     // Run the gfx coordinate-math tests (#331). `gfx/state.zig` imports only
     // `types.zig` (pure), so it runs on the host independent of zbgfx — and
@@ -1172,7 +1378,7 @@ pub fn build(b: *std.Build) void {
     // outside it and fails to compile.
     //
     // The module mirrors `gfx_mod`'s wiring because font.zig pulls in
-    // texture.zig (labelle-core + the stb translate-c `@cImport`) and
+    // texture.zig (labelle-core + the `stb_c` bindings) and
     // programs.zig (zbgfx). Native-only, and linked against the bgfx
     // artifact, for the same reason as `gfx_run`: the tests drive pure
     // CPU code, but the module carries bgfx symbols that have to
@@ -1190,6 +1396,7 @@ pub fn build(b: *std.Build) void {
         // now carries the `labelle_android` colour matrix (#155).
         font_test_mod.addImport("labelle_android", labelle_android_mod);
         font_test_mod.addIncludePath(b.path("src"));
+        addStbBindings(b, font_test_mod, target, optimize, &.{}, null);
         font_test_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = &.{} });
         font_test_mod.addCSourceFile(.{ .file = b.path("src/stb_truetype_impl.c"), .flags = &.{} });
 
@@ -1251,6 +1458,13 @@ pub fn build(b: *std.Build) void {
     });
     desktop_video_run.root_module.addImport("labelle_android", labelle_android_host_dep.module("labelle_android"));
     const desktop_video_run_step = b.addRunArtifact(desktop_video_run);
+    // The outcome depends on an input the build cache cannot see: whether an
+    // `ffmpeg` is on PATH (the test skips itself without one). Zig 0.17 caches
+    // a test run whose binary and arguments are unchanged, so without this a
+    // second `zig build test-video-desktop` (CI runs it right after
+    // `zig build test`) reports `run test cached` with no test count, and
+    // would keep replaying a skip after ffmpeg is installed. Always re-run.
+    desktop_video_run_step.has_side_effects = true;
     test_step.dependOn(&desktop_video_run_step.step);
 
     // GPU-YUV matrix selection (`video/yuv_uniform.zig`, labelle-bgfx#155):
@@ -1266,6 +1480,17 @@ pub fn build(b: *std.Build) void {
     });
     yuv_uniform_run.root_module.addImport("labelle_android", labelle_android_host_dep.module("labelle_android"));
     test_step.dependOn(&b.addRunArtifact(yuv_uniform_run).step);
+
+    // Mid-clip GPU-YUV → CPU path decision (`video/yuv_path.zig`,
+    // labelle-bgfx#261): pure Zig, host-run. Its own root for the same reason.
+    const yuv_path_run = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/video/yuv_path.zig"),
+            .target = host_target,
+            .optimize = optimize,
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(yuv_path_run).step);
     // Standalone step so CI can run JUST this and assert on its summary
     // (passed, not skipped) without reading the whole suite's totals.
     b.step(
@@ -1358,8 +1583,8 @@ pub fn build(b: *std.Build) void {
     }
 
     // ── Android app-shell module (NativeActivity glue) ──────────────
-    // Phase 3 (#302): the hand-rolled NativeActivity entry that sokol
-    // hides inside sokol_app. Built ONLY for Android — it's the runtime
+    // Phase 3 (#302): the hand-rolled NativeActivity entry (bgfx has no
+    // app shell of its own). Built ONLY for Android — it's the runtime
     // glue that drives the ANativeWindow surface (phases 1–2 plumbed) and
     // feeds touch into `input`. It compiles the NDK's
     // `android_native_app_glue.c` (which provides the app thread + looper
@@ -1387,6 +1612,10 @@ pub fn build(b: *std.Build) void {
         android_app_mod.addImport("zbgfx", zbgfx_mod);
         // Intent extras → env, `isDebuggable`, window relayout (#149).
         android_app_mod.addImport("labelle_android", labelle_android_mod);
+        // `core.android` input-event listeners (#293). The same `core_mod` as
+        // `input`, which the generated Android build unifies the app's core
+        // onto, so a plugin's listeners and this dispatch share one list.
+        android_app_mod.addImport("labelle-core", core_mod);
 
         // Vendor the NDK's native_app_glue: its include dir (for
         // <android_native_app_glue.h>) and its single C TU. The glue needs
@@ -1397,9 +1626,9 @@ pub fn build(b: *std.Build) void {
         _ = labelle_android.addAndroidSysroot(b, android_app_mod, target);
         const glue_dir = labelle_android.nativeAppGlueDir(b) orelse
             @panic("Could not find native_app_glue in the NDK (sources/android/native_app_glue).");
-        android_app_mod.addIncludePath(.{ .cwd_relative = glue_dir });
+        android_app_mod.addIncludePath(b.graph.cwdRelativePath(glue_dir));
         android_app_mod.addCSourceFile(.{
-            .file = .{ .cwd_relative = b.pathJoin(&.{ glue_dir, "android_native_app_glue.c" }) },
+            .file = b.graph.cwdRelativePath(b.pathJoin(&.{ glue_dir, "android_native_app_glue.c" })),
             .flags = &.{ "-std=c11", "-Wall" },
         });
 
@@ -1468,7 +1697,7 @@ pub fn build(b: *std.Build) void {
     audio_test_mod.addImport("labelle-audio-decode", labelle_audio_host_dep.module("labelle-audio-decode"));
     // No `labelle_android` import here: `audio.zig` names it only inside its
     // dead `is_android` comptime branch, which Sema never reaches on the host.
-    wireMiniaudio(b, audio_test_mod, host_target.result.os.tag);
+    wireMiniaudio(b, audio_test_mod, host_target, optimize);
     const audio_tests = b.addTest(.{ .root_module = audio_test_mod });
     const run_audio_tests = b.addRunArtifact(audio_tests);
     // `loadMusicAsset` reads `assets/<name>` relative to the working
@@ -1481,11 +1710,10 @@ pub fn build(b: *std.Build) void {
 /// WASM (Emscripten / WebGL2) build — SHIPPED + browser-verified (bgfx-wasm
 /// epic labelle-bgfx#8, released in 0.4.x).
 ///
-/// Mirrors the PROVEN sokol/raylib wasm pattern:
+/// Follows the standard labelle wasm pattern (labelle-wgpu uses it too):
 ///   * emsdk sysroot plumbed into the C compile so `stb_image_impl.c` finds
 ///     `<stdlib.h>`/`<stdio.h>` — Zig ships no libc headers for
-///     wasm32-emscripten; they live in emsdk's sysroot (mirrors labelle-sokol's
-///     build.zig). Taken from a valid `EMSDK` when one is set, else from the
+///     wasm32-emscripten; they live in emsdk's sysroot. Taken from a valid `EMSDK` when one is set, else from the
 ///     `emsdk` Zig package (#159, emsdk_source.zig); override with
 ///     `-Demsdk_sysroot`.
 ///   * no zglfw and no sdl_gamepad (both desktop-only), matching the is_android
@@ -1503,7 +1731,7 @@ pub fn build(b: *std.Build) void {
 ///
 /// Known caveats (not build blockers): video traps on wasm (labelle-bgfx#13)
 /// and the main-loop rAF integration (labelle-bgfx#14).
-fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) void {
+fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) void {
     // ── emscripten sysroot + tools: external EMSDK, else the emsdk PACKAGE ──
     // bgfx/bx/bimg (C++) and stb_image (C) need emscripten's libc/libc++/EGL/GLES
     // headers, which the Zig toolchain does NOT ship for wasm32-emscripten. The
@@ -1534,7 +1762,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         "emsdk_sysroot",
         "Path to the emscripten sysroot 'include' dir for the wasm C/C++ compiles (defaults to EMSDK's, else the emsdk package's)",
     );
-    const emcc_name = if (builtin.os.tag == .windows) "emcc.bat" else "emcc";
+    const emcc_name = if (builtin.target.os.tag == .windows) "emcc.bat" else "emcc";
 
     const BuildFs = struct {
         b: *std.Build,
@@ -1548,9 +1776,13 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             return true;
         }
     };
-    const source = emsdk_source.resolve(b.allocator, b.graph.environ_map.get("EMSDK"), .{
+    // Which emsdk is used depends on the environment (EMSDK, EM_CACHE), on
+    // files under it, and (cold cache) on running embuilder right here. None
+    // of that is in the configure cache key, so `configureEnv` poisons the
+    // cache and the wasm configure runs on every `zig build`, as on 0.16.
+    const source = emsdk_source.resolve(b.allocator, configureEnv(b, "EMSDK"), .{
         .emcc_name = emcc_name,
-        .em_cache = b.graph.environ_map.get("EM_CACHE"),
+        .em_cache = configureEnv(b, "EM_CACHE"),
     }, BuildFs{ .b = b });
     if (emsdk_source.mismatch(source, emsdk_expect)) |msg| std.debug.panic("emsdk: {s}", .{msg});
 
@@ -1559,8 +1791,13 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     // EM_CONFIG naming another SDK can't redirect its tool paths), and the
     // one-time setup step every C/C++ compile + the link wait on (null =
     // nothing to run).
+    //
+    // `emcc_exe` is a LazyPath handed to the Run step, which resolves it at
+    // make time, and so is the sysroot (zbgfx's `emsdk_sysroot` is a LazyPath
+    // option). Only `em_config` stays a string: it is an environment
+    // variable's value, which cannot carry a LazyPath (see `depPathString`).
     var default_sysroot: std.Build.LazyPath = undefined;
-    var emcc_exe: []const u8 = undefined;
+    var emcc_exe: std.Build.LazyPath = undefined;
     var em_config: []const u8 = undefined;
     var emsdk_setup: ?*std.Build.Step.Run = null;
     // The emsdk package, only when it is the source (never fetched otherwise).
@@ -1572,8 +1809,8 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             // With `-Demsdk_sysroot` the default sysroot dir is not needed, so
             // a cold one is left alone; otherwise fill it now (#823).
             if (emsdk_sysroot_override == null) emsdk_source.ensureSysroot(b, ext);
-            default_sysroot = .{ .cwd_relative = ext.sysroot };
-            emcc_exe = emsdk_source.toolPath(b.allocator, ext.root, emcc_name) catch @panic("OOM");
+            default_sysroot = b.graph.cwdRelativePath(ext.sysroot);
+            emcc_exe = b.graph.cwdRelativePath(emsdk_source.toolPath(b.allocator, ext.root, emcc_name) catch @panic("OOM"));
             em_config = b.pathJoin(&.{ ext.root, ".emscripten" });
         },
         .package => {
@@ -1587,10 +1824,10 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             // hash) meant the package was always present here. So placeholder
             // paths, never used by any step, and only the example steps are
             // skipped below.
-            const emsdk_dep = b.lazyDependency("emsdk", .{}) orelse {
+            const emsdk_dep = b.dependencyLazy("emsdk", .{}) catch {
                 emsdk_pending = true;
                 default_sysroot = b.path("emsdk-not-fetched-yet");
-                emcc_exe = emcc_name;
+                emcc_exe = b.path("emsdk-not-fetched-yet");
                 em_config = "";
                 break :emsdk;
             };
@@ -1598,18 +1835,17 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             // One-time emsdk setup (install + activate). A no-op (null) when the
             // `.emscripten` marker is already present (shared package cache
             // already activated).
-            emsdk_setup = emSdkSetupStep(b, emsdk_dep) catch @panic("emsdk setup failed");
+            emsdk_setup = emSdkSetupStep(b, emsdk_dep);
             default_sysroot = emsdk_dep.path("upstream/emscripten/cache/sysroot/include");
-            emcc_exe = emsdk_dep.path(b.fmt("upstream/emscripten/{s}", .{emcc_name})).getPath(b);
-            em_config = emsdk_dep.path(".emscripten").getPath(b);
+            emcc_exe = emsdk_dep.path(b.fmt("upstream/emscripten/{s}", .{emcc_name}));
+            em_config = depPathString(b, emsdk_dep, ".emscripten");
         },
     }
 
-    // String form (zbgfx's `.emsdk_sysroot` option) + LazyPath form
-    // (`addSystemIncludePath`), unless `-Demsdk_sysroot` overrides both.
-    const emsdk_sysroot_str: []const u8 = emsdk_sysroot_override orelse default_sysroot.getPath(b);
+    // The sysroot for zbgfx's `.emsdk_sysroot` option and our own
+    // `addSystemIncludePath`, unless `-Demsdk_sysroot` overrides it.
     const emsdk_sysroot_lp: std.Build.LazyPath = if (emsdk_sysroot_override) |p|
-        .{ .cwd_relative = p }
+        b.graph.cwdRelativePath(p)
     else
         default_sysroot;
 
@@ -1622,7 +1858,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .target = target,
         .optimize = optimize,
         .with_shaderc = false,
-        .emsdk_sysroot = emsdk_sysroot_str,
+        .emsdk_sysroot = emsdk_sysroot_lp,
     });
     const zbgfx_mod = zbgfx_dep.module("zbgfx");
     const bgfx_artifact = zbgfx_dep.artifact("bgfx");
@@ -1644,16 +1880,15 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     // modules, so the backend's own pin resolves it.
     const core_dep = b.dependency("labelle_core", .{ .target = target, .optimize = optimize });
     const core_mod = if (b.option([]const u8, "core-source", "Path to labelle-core src/root.zig for unreleased contract integration")) |path|
-        b.createModule(.{ .root_source_file = .{ .cwd_relative = path }, .target = target, .optimize = optimize })
+        b.createModule(.{ .root_source_file = b.graph.cwdRelativePath(path), .target = target, .optimize = optimize })
     else
         core_dep.module("labelle-core");
 
     // ── Gfx backend module ──────────────────────────────────────────
     // `link_libc = true` for stb_image (malloc/free/memcpy) + gfx/texture.zig's
     // libc file loader. The emscripten sysroot MUST be attached BEFORE
-    // `addCSourceFile` so the C TU finds <stdlib.h>/<stdio.h> (mirrors the sokol
-    // backend's ordering — setting it after made emcc bail with 'stdio.h' not
-    // found).
+    // `addCSourceFile` so the C TU finds <stdlib.h>/<stdio.h> (setting it
+    // after made emcc bail with 'stdio.h' not found).
     const gfx_mod = b.addModule("gfx", .{
         .root_source_file = b.path("src/gfx.zig"),
         .target = target,
@@ -1670,6 +1905,11 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     gfx_mod.addIncludePath(b.path("src"));
     // Package (or overridden) emscripten sysroot for stb_image's `<stdlib.h>` etc.
     gfx_mod.addSystemIncludePath(emsdk_sysroot_lp);
+    // `stb_c` for gfx/texture.zig, translated against the same sysroot (and
+    // after the emsdk setup that fills it).
+    const emsdk_setup_step: ?*std.Build.Step = if (emsdk_setup) |setup| &setup.step else null;
+    const sysroot_includes = b.graph.arena.dupe(std.Build.LazyPath, &.{emsdk_sysroot_lp}) catch @panic("OOM");
+    addStbBindings(b, gfx_mod, target, optimize, sysroot_includes, emsdk_setup_step);
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = &.{} });
     // stb_truetype baker, same as the desktop/Android graph above — the
     // wasm build needs it too, since `gfx/font.zig` is part of gfx_mod on
@@ -1682,10 +1922,10 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     // labelle-bgfx#99): the EM_JS half driving the DOM Fullscreen API.
     gfx_mod.addCSourceFile(.{ .file = b.path("src/web_fullscreen.c"), .flags = &.{} });
     gfx_mod.addCSourceFile(.{ .file = b.path("src/web_cursor.c"), .flags = &.{} });
-    if (b.lazyDependency("labelle_web", .{ .target = target, .optimize = optimize })) |web_storage| {
+    if (b.dependencyLazy("labelle_web", .{ .target = target, .optimize = optimize })) |web_storage| {
         gfx_mod.addImport("persistent_storage", web_storage.module("storage"));
         gfx_mod.addCSourceFile(.{ .file = web_storage.path("src/web_storage.c"), .flags = &.{} });
-    }
+    } else |_| {}
 
     // ── Input backend module ────────────────────────────────────────
     // No zglfw / no sdl_gamepad (both desktop-only) — src/input.zig comptime-gates
@@ -1725,8 +1965,8 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     // miniaudio device as desktop (`audio_device.zig`); miniaudio is compiled
     // with ONLY its Web Audio backend (a ScriptProcessorNode, so no
     // AudioWorklet, SharedArrayBuffer or COOP/COEP headers), and `web_audio.c`
-    // fetches + decodes music assets in the browser. The macros are module-wide
-    // so the `@cImport` of miniaudio.h sees what miniaudio.c is built with.
+    // fetches + decodes music assets in the browser. The same macros go to
+    // the `miniaudio_c` bindings, so they describe what miniaudio.c is built with.
     const labelle_audio_dep = b.dependency("labelle_audio", .{ .target = target, .optimize = optimize });
     const audio_mod = b.addModule("audio", .{
         .root_source_file = b.path("src/audio.zig"),
@@ -1740,6 +1980,10 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     audio_mod.addIncludePath(b.path("libs/miniaudio"));
     audio_mod.addCMacro("MA_ENABLE_ONLY_SPECIFIC_BACKENDS", "1");
     audio_mod.addCMacro("MA_ENABLE_WEBAUDIO", "1");
+    addMiniaudioBindings(b, audio_mod, target, optimize, sysroot_includes, &.{
+        "MA_ENABLE_ONLY_SPECIFIC_BACKENDS",
+        "MA_ENABLE_WEBAUDIO",
+    }, emsdk_setup_step);
     // gnu99, not desktop's c99: miniaudio's Web Audio backend uses EM_ASM,
     // which emscripten refuses in strict -std=c* modes. No UBSan: zig adds it
     // to C in Debug, and emcc's link has no zig UBSan runtime to resolve
@@ -1808,20 +2052,22 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     // populated first.
     if (emsdk_setup) |setup| example_lib.step.dependOn(&setup.step);
 
-
     // emcc link step. Use the emcc from the SAME emsdk whose sysroot the C/C++
     // TUs above include (external EMSDK or the package, `emcc_exe` above), so
     // the example links on any host with no risk of a PATH `emcc` mismatching
-    // the sysroot. bgfx creates its own WebGL2 context on `#canvas`, so — unlike
-    // raylib — there is NO GLFW emulation and NO asyncify; the frame is driven by
+    // the sysroot. bgfx creates its own WebGL2 context on `#canvas`, so there
+    // is NO GLFW emulation and NO asyncify; the frame is driven by
     // emscripten_set_main_loop.
-    const emcc = b.addSystemCommand(&.{emcc_exe});
+    const emcc = std.Build.Step.Run.create(b, "emcc");
+    emcc.addFileArg2(emcc_exe, .{});
     build_hook.pinEmConfig(emcc, em_config);
+    build_hook.quietEmccStderr(emcc);
     if (emsdk_setup) |setup| emcc.step.dependOn(&setup.step);
     const opt_flag = build_hook.emccOptArg(optimize, link_opt);
-    if (optimize == .Debug) {
-        emcc.addArgs(&.{ opt_flag, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sASSERTIONS=1" });
-    } else if (optimize == .ReleaseSafe) {
+    if (optimize == .debug) {
+        // bx's Debug memory tracking takes return addresses (#267).
+        emcc.addArgs(&.{ opt_flag, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sASSERTIONS=1", build_hook.wasm_debug_offset_converter_arg });
+    } else if (optimize == .safe) {
         emcc.addArgs(&.{ opt_flag, "-sASSERTIONS=1" });
     } else {
         emcc.addArgs(&.{ opt_flag, "-sASSERTIONS=0" });
@@ -1835,24 +2081,31 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         "-sALLOW_MEMORY_GROWTH=1",
         "-sSTACK_SIZE=524288",
     });
-    emcc.addArtifactArg(example_lib);
+    // Same flag as the hook's link (#130): this renderer follows canvas resizes.
+    build_hook.addCanvasResizablePreJs(b, emcc);
+    // A page that acts on that flag (#247): emcc's stock shell keeps a fixed
+    // 1024x768 buffer; this one fits it to the viewport like labelle-web's.
+    emcc.addArg("--shell-file");
+    emcc.addFileArg2(b.path("example/wasm_shell.html"), .{});
+    emcc.addArtifactArg2(example_lib, .{});
     // zbgfx builds THREE static libs — bgfx, bx, bimg — where bx/bimg are linked
     // into bgfx as `other_step` link objects. `addArtifactArg(bgfx)` alone only
     // hands emcc `libbgfx.a`, leaving bx/bimg's symbols undefined at link. Walk
     // bgfx's transitive compile dependencies and hand emcc every static lib
-    // (bgfx + bx + bimg), mirroring the sokol backend's emLinkStep. The set
+    // (bgfx + bx + bimg). The set
     // includes bgfx itself, so we don't add it separately.
     for (bgfx_artifact.getCompileDependencies(false)) |dep| {
-        if (dep.kind == .lib) emcc.addArtifactArg(dep);
+        if (dep.kind == .lib) emcc.addArtifactArg2(dep, .{});
     }
     emcc.addArg("-o");
-    const html = emcc.addOutputFileArg("wasm_demo.html");
+    const html = emcc.addOutputFileArg2("wasm_demo.html", .{});
 
     // emcc emits wasm_demo.{html,js,wasm} into html's dir → install to web/.
     const install_web = b.addInstallDirectory(.{
         .source_dir = html.dirname(),
         .install_dir = .prefix,
         .install_subdir = "web",
+        .exclude_extensions = &.{build_hook.emcc_stderr_basename},
     });
     const install_demo_music = b.addInstallFile(b.path("example/assets/music/demo.mp3"), "web/assets/music/demo.mp3");
     install_web.step.dependOn(&install_demo_music.step);
@@ -1915,7 +2168,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
 /// Guard: no direct page_allocator in production code. On wasm it corrupts
 /// emscripten's malloc heap (see src/gfx/heap.zig). The test walks src/, so
 /// it always runs on the HOST, from the repo root, in both build graphs.
-fn addHeapGuard(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin.OptimizeMode) void {
+fn addHeapGuard(b: *std.Build, test_step: *std.Build.Step, optimize: std.lang.Optimize) void {
     const heap_guard_tests = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/heap_guard_test.zig"),
@@ -1932,8 +2185,10 @@ fn addHeapGuard(b: *std.Build, test_step: *std.Build.Step, optimize: std.builtin
 /// per-OS system libraries its native backends need, to `mod`. Gated on
 /// `os_tag` so the backend still builds for Linux / Windows (and
 /// cross-compiles) instead of hard-linking macOS-only frameworks.
-fn wireMiniaudio(b: *std.Build, mod: *std.Build.Module, os_tag: std.Target.Os.Tag) void {
+fn wireMiniaudio(b: *std.Build, mod: *std.Build.Module, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize) void {
+    const os_tag = target.result.os.tag;
     mod.addIncludePath(b.path("libs/miniaudio"));
+    addMiniaudioBindings(b, mod, target, optimize, &.{}, &.{}, null);
     mod.addCSourceFile(.{
         .file = b.path("libs/miniaudio/miniaudio.c"),
         .flags = &.{"-std=c99"},
@@ -1963,35 +2218,40 @@ fn wireMiniaudio(b: *std.Build, mod: *std.Build.Module, os_tag: std.Target.Os.Ta
 
 // ── emsdk one-time setup (ported from sokol-zig) ───────────────────────
 //
-// Replicates sokol-zig's private `emSdkSetupStep` / `createEmsdkStep` /
-// `fileExistsEm` helpers verbatim so the wasm build can populate + activate the
+// Follows sokol-zig's private `emSdkSetupStep` / `createEmsdkStep` helpers
+// (ported to Zig 0.17's lazy paths) so the wasm build can populate + activate the
 // emsdk sysroot from the `emsdk` PACKAGE without a pre-installed local
 // emscripten. Mirrors the labelle-imgui bgfx bridge (`bridges/bgfx/build.zig`).
-// Kept byte-compatible with the sokol implementation (same `.emscripten`
-// marker-file gate) so it shares the emsdk package cache without stepping on
-// other backends/bridges.
+// Uses the same `.emscripten` marker-file gate as the other backends/bridges,
+// so it shares the emsdk package cache without stepping on them.
 
 fn createEmsdkStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.Run {
-    if (builtin.os.tag == .windows) {
-        return b.addSystemCommand(&.{emsdk.path("emsdk.bat").getPath(b)});
+    // The script is a LazyPath argument, resolved at make time (Zig 0.17 has
+    // no configure-time `getPath`). Absolute, as before: emsdk locates its own
+    // install from the path it was started with.
+    const step = std.Build.Step.Run.create(b, "emsdk");
+    if (builtin.target.os.tag == .windows) {
+        step.addFileArg2(emsdk.path("emsdk.bat"), .{ .make_absolute = true });
     } else {
-        const step = b.addSystemCommand(&.{"bash"});
-        step.addArg(emsdk.path("emsdk").getPath(b));
-        return step;
+        step.addArg("bash");
+        step.addFileArg2(emsdk.path("emsdk"), .{ .make_absolute = true });
     }
-}
-
-fn fileExistsEm(b: *std.Build, path: []const u8) !bool {
-    return !std.meta.isError(std.Io.Dir.cwd().access(b.graph.io, path, .{}));
+    return step;
 }
 
 /// One-time setup of the Emscripten SDK (runs `emsdk install + activate`).
 /// If the SDK had to be set up, a run step is returned that should be added
 /// as a dependency of anything needing the sysroot; if the emsdk was already
 /// set up (`.emscripten` marker present), null is returned.
-fn emSdkSetupStep(b: *std.Build, emsdk: *std.Build.Dependency) !?*std.Build.Step.Run {
-    const dot_emsc_path = emsdk.path(".emscripten").getPath(b);
-    const dot_emsc_exists = try fileExistsEm(b, dot_emsc_path);
+///
+/// The marker is probed at configure time through the package's root
+/// directory. It may not exist, so it cannot be declared with
+/// `b.dependOnFileMetadata` (a missing file fails the configure); the wasm
+/// configure is already uncached (`configureEnv`), which keeps this probe
+/// fresh.
+fn emSdkSetupStep(b: *std.Build, emsdk: *std.Build.Dependency) ?*std.Build.Step.Run {
+    b.graph.poisonCache();
+    const dot_emsc_exists = if (emsdk.builder.root.access(b.graph.io, ".emscripten", .{})) |_| true else |_| false;
     if (!dot_emsc_exists) {
         const emsdk_install = createEmsdkStep(b, emsdk);
         emsdk_install.addArgs(&.{ "install", "latest" });

@@ -51,6 +51,22 @@ pub fn fitRects(fit_tag: u8, vw: f32, vh: f32, sw: f32, sh: f32) FitRects {
     }
 }
 
+/// Fullscreen submission stretches design coordinates across the framebuffer.
+pub fn toDesignRect(rect: Rectangle, surface: [2]i32, design: [2]i32) Rectangle {
+    const sx = @as(f32, @floatFromInt(design[0])) / @as(f32, @floatFromInt(surface[0]));
+    const sy = @as(f32, @floatFromInt(design[1])) / @as(f32, @floatFromInt(surface[1]));
+    return .{ .x = rect.x * sx, .y = rect.y * sy, .width = rect.width * sx, .height = rect.height * sy };
+}
+
+test "contain on ultrawide maps the full 16:9 frame through a 4:3 design canvas" {
+    const r = fitRects(2, 1920, 1080, 3440, 1440);
+    try std.testing.expectEqual(Rectangle{ .x = 0, .y = 0, .width = 1920, .height = 1080 }, r.src);
+    const dst = toDesignRect(r.dest, .{ 3440, 1440 }, .{ 1024, 768 });
+    try std.testing.expectApproxEqAbs(@as(f32, 440), dst.x * 3440 / 1024, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 2560), dst.width * 3440 / 1024, 0.001);
+    try std.testing.expectApproxEqAbs(@as(f32, 768), dst.height, 0.001);
+}
+
 // ── Tests ──────────────────────────────────────────────────────────────────
 // Setup mirrors flying-platform's intro: a 1280×720 (16:9) clip on a 1024×768
 // (4:3) window.

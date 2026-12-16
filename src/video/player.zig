@@ -16,8 +16,12 @@
 
 const std = @import("std");
 const texture = @import("../gfx/texture.zig");
+const state = @import("../gfx/state.zig");
+const fit = @import("fit.zig");
 const types = @import("../gfx/types.zig");
 const planes = @import("labelle_android").video.planes;
+const yuv = @import("labelle_android").video.yuv;
+const yuv_path = @import("yuv_path.zig");
 const yuv_uniform = @import("yuv_uniform.zig");
 
 /// Comptime kill-switch for the GPU-side YUV→RGBA path (perf/gpu-yuv-video).
@@ -53,6 +57,14 @@ pub const AudioHooks = struct {
 /// and capping tight keeps a post-stall catch-up from spiking the frame loop —
 /// the cushion absorbs the slack across the following updates instead.
 const MAX_CATCHUP_FRAMES = 2;
+
+/// `yuv_path.next`'s view of the YUV program: asks the renderer (and, on the
+/// first call, lazily builds the program).
+const YuvProgram = struct {
+    pub fn ready(_: YuvProgram) bool {
+        return texture.yuvProgramReady();
+    }
+};
 
 pub fn Player(comptime Decoder: type) type {
     return struct {
@@ -90,6 +102,9 @@ pub fn Player(comptime Decoder: type) type {
         last_clock: f64 = 0, // previous audio-clock reading (for the delta)
         cur_pts: f64 = -1, // PTS of the frame currently on the texture
         ended: bool = false, // stream drained (set when the decoder reports eof)
+        // Set when a mid-clip move to the CPU path could not create its RGBA
+        // texture/buffer, so `update` stops retrying (and logging) every frame.
+        cpu_fallback_failed: bool = false,
 
         /// Try to stand up the GPU-YUV state (plane textures + tight buffers) for
         /// a `w`×`h` video. Returns null on ANY failure (texture create or alloc),
@@ -178,22 +193,16 @@ pub fn Player(comptime Decoder: type) type {
             // link on this driver), `submitYuvTriangles` would early-return and
             // draw nothing (black video). Detect that here and release the plane
             // state so this clip permanently uses the CPU RGBA path below.
+            // On GL/GLES the program can still be settling here, so `update`
+            // asks again while the clip plays (labelle-bgfx#261).
             if (gpu) |g| {
-                if (!texture.yuvProgramReady()) {
+                if (yuv_path.next(.gpu_yuv, YuvProgram{}) == .cpu_rgba) {
                     std.log.warn("video: GPU-YUV shader program unavailable on this renderer; using CPU YUV->RGBA fallback for this clip", .{});
-                    texture.unloadPlaneTextures(g.tex);
-                    allocator.free(g.y);
-                    allocator.free(g.u);
-                    allocator.free(g.v);
+                    freeGpu(allocator, g);
                     gpu = null;
                 }
             }
-            errdefer if (gpu) |g| {
-                texture.unloadPlaneTextures(g.tex);
-                allocator.free(g.y);
-                allocator.free(g.u);
-                allocator.free(g.v);
-            };
+            errdefer if (gpu) |g| freeGpu(allocator, g);
 
             // `.none` is the reserved invalid `BackendTextureId` — this
             // placeholder is replaced below on the CPU path and left as the
@@ -223,6 +232,54 @@ pub fn Player(comptime Decoder: type) type {
             return self;
         }
 
+        fn freeGpu(allocator: std.mem.Allocator, g: GpuState) void {
+            texture.unloadPlaneTextures(g.tex);
+            allocator.free(g.y);
+            allocator.free(g.u);
+            allocator.free(g.v);
+        }
+
+        /// labelle-bgfx#261: the clip started on the GPU path, but the `fs_yuv`
+        /// program has since failed (the GPU rejected it once its build
+        /// settled; `programs.ensureYuvProgram` latched `yuv_failed`). Every
+        /// draw would now submit nothing, so move this clip to the CPU RGBA
+        /// path: create the RGBA texture + buffer, convert the frame already on
+        /// the planes so the switch shows no gap, then release the plane state.
+        /// The decoders serve `decodeFrame` and `decodeFramePlanes` from the
+        /// same stream, so playback carries on from the next frame.
+        fn checkGpuPath(self: *Self) void {
+            // Only decoders with plane output can ever be on the GPU path.
+            if (comptime !(enable_gpu_yuv and @hasDecl(Decoder, "decodeFramePlanes"))) return;
+            const g = self.gpu orelse return;
+            if (self.cpu_fallback_failed) return;
+            if (yuv_path.next(.gpu_yuv, YuvProgram{}) == .gpu_yuv) return;
+
+            const w = g.tex.width;
+            const h = g.tex.height;
+            const tex = texture.createDynamicTexture(w, h) catch |err| {
+                std.log.err("video: GPU-YUV program failed mid-clip and the CPU fallback texture could not be created ({s}); this clip stays black", .{@errorName(err)});
+                self.cpu_fallback_failed = true;
+                return;
+            };
+            const pixels = self.allocator.alloc(u8, @as(usize, w) * h * 4) catch {
+                texture.unloadTexture(tex);
+                std.log.err("video: GPU-YUV program failed mid-clip and the CPU fallback buffer could not be allocated; this clip stays black", .{});
+                self.cpu_fallback_failed = true;
+                return;
+            };
+            std.log.warn("video: GPU-YUV shader program failed mid-clip; moving this clip to the CPU YUV->RGBA fallback ({d}x{d})", .{ w, h });
+
+            if (self.cur_pts >= 0) {
+                const cw = planes.chromaWidth(w);
+                yuv.yuv420ToRgbaMatrix(g.matrix, g.y, w, 1, g.u, g.v, cw, 1, w, h, pixels);
+                texture.updateTexture(tex, pixels);
+            }
+            freeGpu(self.allocator, g);
+            self.gpu = null;
+            self.tex = tex;
+            self.pixels = pixels;
+        }
+
         /// Attach an audio track (started/ticked/stopped with the video).
         pub fn setAudio(self: *Self, hooks: AudioHooks) void {
             self.audio = hooks;
@@ -242,6 +299,8 @@ pub fn Player(comptime Decoder: type) type {
                 if (self.audio.clock) |c| self.last_clock = c(self.audio.ctx);
             }
             if (self.audio.update) |f| f(self.audio.ctx);
+
+            self.checkGpuPath();
 
             // Select the frame to present by the master clock (audio device, or
             // wall-clock dt). Frames are picked by PTS, so this is robust to a
@@ -324,6 +383,28 @@ pub fn Player(comptime Decoder: type) type {
             self.drawRegion(src, dest);
         }
 
+        pub fn drawFullscreenRegion(self: *const Self, r: fit.FitRects, surface: [2]i32) void {
+            const design = [2]i32{ state.getDesignWidth(), state.getDesignHeight() };
+            const dest = fit.toDesignRect(r.dest, surface, design);
+            state.setApplyFit(false);
+            defer state.setApplyFit(true);
+
+            // Opaque bars keep the outgoing scene from showing through while
+            // a contained fullscreen clip plays on top of it.
+            const shapes = @import("../gfx/draw.zig");
+            const w: f32 = @floatFromInt(design[0]);
+            const h: f32 = @floatFromInt(design[1]);
+            if (dest.x > 0) {
+                shapes.drawRectangleRec(.{ .x = 0, .y = 0, .width = dest.x, .height = h }, types.black);
+                shapes.drawRectangleRec(.{ .x = dest.x + dest.width, .y = 0, .width = dest.x, .height = h }, types.black);
+            }
+            if (dest.y > 0) {
+                shapes.drawRectangleRec(.{ .x = 0, .y = 0, .width = w, .height = dest.y }, types.black);
+                shapes.drawRectangleRec(.{ .x = 0, .y = dest.y + dest.height, .width = w, .height = dest.y }, types.black);
+            }
+            self.drawRegion(.{ .x = r.src.x, .y = r.src.y, .width = r.src.width, .height = r.src.height }, .{ .x = dest.x, .y = dest.y, .width = dest.width, .height = dest.height });
+        }
+
         /// Draw a sub-region `src` (in luma/frame pixels) of the current frame
         /// into `dest` — the seam for cover/contain fits (center-crop the source,
         /// or letterbox the dest). Routes to the YUV plane program when the GPU
@@ -340,10 +421,7 @@ pub fn Player(comptime Decoder: type) type {
             if (self.audio.stop) |f| f(self.audio.ctx);
             self.decoder.deinit();
             if (self.gpu) |g| {
-                texture.unloadPlaneTextures(g.tex);
-                self.allocator.free(g.y);
-                self.allocator.free(g.u);
-                self.allocator.free(g.v);
+                freeGpu(self.allocator, g);
             } else {
                 texture.unloadTexture(self.tex);
                 self.allocator.free(self.pixels);
