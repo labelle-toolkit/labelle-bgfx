@@ -3,6 +3,7 @@
 /// so the lifecycle file stays readable; it is part of the same `android_app`
 /// module, so the `input` named import resolves here too.
 const input = @import("input");
+const core = @import("labelle-core");
 const shell = @import("android_app.zig");
 const android_touch = @import("android_touch.zig");
 
@@ -108,6 +109,11 @@ pub fn takeTap() bool {
 
 pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
     _ = app;
+    // Listeners registered with `core.android` (a plugin's input source,
+    // labelle-bgfx#293) see every event first. One that consumes it ends
+    // here: the event is reported handled and skips the paths below. With no
+    // listener, or none consuming, this changes nothing.
+    if (core.android.dispatchInputEvent(@ptrCast(event))) return 1;
     const etype = AInputEvent_getType(event);
     const source = AInputEvent_getSource(event);
     const device_id = AInputEvent_getDeviceId(event);
