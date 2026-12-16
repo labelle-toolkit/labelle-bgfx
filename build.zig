@@ -1612,6 +1612,10 @@ pub fn build(b: *std.Build) void {
         android_app_mod.addImport("zbgfx", zbgfx_mod);
         // Intent extras → env, `isDebuggable`, window relayout (#149).
         android_app_mod.addImport("labelle_android", labelle_android_mod);
+        // `core.android` input-event listeners (#293). The same `core_mod` as
+        // `input`, which the generated Android build unifies the app's core
+        // onto, so a plugin's listeners and this dispatch share one list.
+        android_app_mod.addImport("labelle-core", core_mod);
 
         // Vendor the NDK's native_app_glue: its include dir (for
         // <android_native_app_glue.h>) and its single C TU. The glue needs
