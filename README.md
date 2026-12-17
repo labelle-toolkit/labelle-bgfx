@@ -184,34 +184,6 @@ On Android every `AInputEvent` goes to the listeners registered with
 text listener stays last (#303), so the plugin sees controller events,
 including BACK, before bgfx does.
 
-## Android: the platform provider
-
-From 0.57.0, bgfx builds for Android only through the `android` platform
-provider, [`labelle-android`](https://github.com/labelle-toolkit/labelle-android)
->= 0.11.0, with labelle-assembler >= 0.144.0 (platform provider contract v1,
-labelle-assembler#996) and labelle-core >= 3.2.0 (`core.platform` and
-`core.android`; an older core stops the Android build with that message). bgfx itself no longer depends on labelle-android, so
-desktop and wasm builds never fetch it (#303).
-
-- **NDK.** The provider resolves the NDK. The assembler forwards what it found
-  to this package as `-Dandroid_ndk_sysroot`, `-Dandroid_api` and
-  `-Dandroid_native_app_glue` (`.platform_options` in
-  `backend.manifest.v2.zon`). Without them an Android build stops with a
-  message naming the provider and the versions.
-- **Runtime.** labelle-android's NativeActivity runtime owns `android_main`'s
-  loop, surface ownership across activity instances (#143), launch-intent
-  extras, the on-screen keyboard and quitting. bgfx registers
-  `window.android_renderer_hooks` with `core.platform` and brings the surface
-  up and down from them. The generated `main.zig` (`templates/android.txt`)
-  wires both and checks the runtime's shape at comptime.
-- **Services.** The AAudio output device, APK assets and the MediaCodec video
-  and audio-track decoders come from the provider module, which the assembler
-  injects into bgfx's Android modules as `platform_provider`
-  (`src/platform_provider_stub.zig` stands in until then).
-- **Symbols.** bgfx reads the runtime's `labelle_platform_*` accessors and
-  exports its frame counter as `labelle_renderer_frames_presented` (it was
-  `labelle_bgfx_frames_presented`).
-
 ## Web: browser storage comes from the provider
 
 From 0.59.0, bgfx carries no browser persistence (#304). It no longer pins
@@ -246,6 +218,34 @@ names the fix, and saves are never dropped silently:
 Games that do not save compile unchanged. Desktop and Android keep the engine's
 file storage. Older bgfx releases still work with an older assembler, and
 labelle-web skips its own bridge when such a bgfx already links one.
+
+## Android: the platform provider
+
+From 0.57.0, bgfx builds for Android only through the `android` platform
+provider, [`labelle-android`](https://github.com/labelle-toolkit/labelle-android)
+>= 0.11.0, with labelle-assembler >= 0.144.0 (platform provider contract v1,
+labelle-assembler#996) and labelle-core >= 3.2.0 (`core.platform` and
+`core.android`; an older core stops the Android build with that message). bgfx itself no longer depends on labelle-android, so
+desktop and wasm builds never fetch it (#303).
+
+- **NDK.** The provider resolves the NDK. The assembler forwards what it found
+  to this package as `-Dandroid_ndk_sysroot`, `-Dandroid_api` and
+  `-Dandroid_native_app_glue` (`.platform_options` in
+  `backend.manifest.v2.zon`). Without them an Android build stops with a
+  message naming the provider and the versions.
+- **Runtime.** labelle-android's NativeActivity runtime owns `android_main`'s
+  loop, surface ownership across activity instances (#143), launch-intent
+  extras, the on-screen keyboard and quitting. bgfx registers
+  `window.android_renderer_hooks` with `core.platform` and brings the surface
+  up and down from them. The generated `main.zig` (`templates/android.txt`)
+  wires both and checks the runtime's shape at comptime.
+- **Services.** The AAudio output device, APK assets and the MediaCodec video
+  and audio-track decoders come from the provider module, which the assembler
+  injects into bgfx's Android modules as `platform_provider`
+  (`src/platform_provider_stub.zig` stands in until then).
+- **Symbols.** bgfx reads the runtime's `labelle_platform_*` accessors and
+  exports its frame counter as `labelle_renderer_frames_presented` (it was
+  `labelle_bgfx_frames_presented`).
 
 | Path | Role |
 |------|------|
