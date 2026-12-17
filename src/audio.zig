@@ -48,10 +48,10 @@ const is_wasm = builtin.target.cpu.arch.isWasm();
 // `ensureStarted`/`stop`/`framesMixed`, so they satisfy
 // `labelle_audio.DeviceSink`. `if (is_android)` is comptime, so only the taken
 // branch is analyzed — the desktop miniaudio `@cImport` is never seen on
-// Android, and the `labelle_android` import (and its AAudio externs) is never
+// Android, and the `platform_provider` import (and its AAudio externs) is never
 // seen on desktop — the same pattern as `zglfw` in `window.zig`.
 const device_backend = if (is_android)
-    @import("labelle_android").aaudio
+    @import("platform_provider").aaudio
 else
     @import("audio_device.zig");
 
@@ -60,7 +60,7 @@ else
 // the two are one type — assert it, so a drift in either package is a compile
 // error at the `Mixer(...)` instantiation site rather than a silent mismatch.
 comptime {
-    if (is_android) std.debug.assert(@import("labelle_android").aaudio.MixCallback == labelle_audio.MixCallback);
+    if (is_android) std.debug.assert(@import("platform_provider").aaudio.MixCallback == labelle_audio.MixCallback);
 }
 
 /// The shared PCM mixer, parameterized by bgfx's OS device as the `DeviceSink`.
@@ -209,8 +209,8 @@ pub fn loadMusic(path: [:0]const u8) u32 {
 /// Load the bundled asset `name` (e.g. `"music/theme.ogg"`) and register it
 /// as a looping music stream. Returns the music id, or 0 on failure.
 ///
-/// On Android the file is opened in the APK by `labelle_android.assets.openFd`
-/// and decoded by the platform decoder, `labelle_android.video.decodeTrack`
+/// On Android the file is opened in the APK by labelle-android `assets.openFd`
+/// and decoded by the platform decoder, labelle-android `video.decodeTrack`
 /// (AMediaExtractor + AMediaCodec, so MP3, OGG Vorbis, AAC and Opus), which
 /// also resamples to the mixer's 48 kHz stereo — the path the intro video's
 /// audio already takes (`src/video/backend.zig`). The asset must be stored
@@ -400,16 +400,16 @@ fn webFinish(load: *MusicAssetLoad) void {
     load.result.store(loadMusicFromPcm(samples, 2, 48000), .release);
 }
 
-// The bgfx Android shell's export of the running NativeActivity (the same
-// symbol `src/android.zig` adapts; the audio module can't import that file).
-// Only referenced on Android, so never linked elsewhere.
-extern fn labelle_bgfx_get_native_activity() ?*anyopaque;
+// labelle-android's runtime export of the running NativeActivity (the same
+// symbol `src/android.zig` adapts). Only referenced on Android, so never
+// linked elsewhere (labelle-bgfx#303).
+extern fn labelle_platform_get_native_activity() ?*anyopaque;
 
 fn loadMusicAssetAndroid(name: []const u8) u32 {
-    const android = @import("labelle_android");
+    const android = @import("platform_provider");
     // labelle-android opens the asset in the APK (it reads the activity's
     // asset manager through the NDK header) and hands back a dup'd fd.
-    const asset = android.assets.openFd(labelle_bgfx_get_native_activity(), name) orelse return 0;
+    const asset = android.assets.openFd(labelle_platform_get_native_activity(), name) orelse return 0;
     // `decodeTrack` reads the fd synchronously and leaves it open.
     defer asset.close();
     var pcm = android.video.decodeTrack(heap.allocator, asset.fd, asset.start, asset.len) catch return 0;
@@ -420,7 +420,7 @@ fn loadMusicAssetAndroid(name: []const u8) u32 {
 }
 
 /// Register an already-decoded interleaved PCM_16 buffer as a looping music
-/// stream. Used by the Android audio-track decoder (`labelle_android.video.decodeTrack`)
+/// stream. Used by the Android audio-track decoder (labelle-android `video.decodeTrack`)
 /// to feed decoded video audio into the mixer. `sample_rate` should be the
 /// device rate (48000): the mixer does not resample. Public signature keeps the
 /// `u16` channels arg bgfx exposed; the shared mixer takes `u8`, so we narrow.

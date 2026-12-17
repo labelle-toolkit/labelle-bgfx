@@ -6,7 +6,7 @@
 //! knobs it knows (fixed dt, screenshot). Diagnostics knobs such as
 //! `LABELLE_BGFX_MATERIAL_STATS` would need a template change per knob, so
 //! the backend reads the file itself, with the main's gate: the RUNNING apk
-//! must be debuggable (`android_app.isDebuggable`), so a file left behind by a
+//! must be debuggable (labelle-android's `isDebuggable`), so a file left behind by a
 //! debuggable build is ignored by a release build installed over it.
 //!
 //!     adb shell run-as <package> sh -c \
@@ -19,10 +19,10 @@ const is_android = builtin.target.os.tag == .linux and
     (builtin.target.abi == .android or builtin.target.abi == .androideabi);
 
 extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
-/// Exported by `android_app.zig` (C symbols, so the gfx module doesn't import
-/// the shell). Only referenced on Android.
-extern fn labelle_bgfx_internal_data_path() ?[*:0]const u8;
-extern fn labelle_bgfx_is_debuggable() bool;
+/// Exported by labelle-android's runtime (C symbols, labelle-bgfx#303). Only
+/// referenced on Android.
+extern fn labelle_platform_internal_data_path() ?[*:0]const u8;
+extern fn labelle_platform_is_debuggable() bool;
 
 var file_buf: [4096]u8 = undefined;
 var file_text: []const u8 = &.{};
@@ -35,8 +35,8 @@ pub fn load() void {
     file_loaded = true;
     file_text = &.{};
     if (comptime !is_android) return;
-    if (!labelle_bgfx_is_debuggable()) return;
-    const dir = labelle_bgfx_internal_data_path() orelse return;
+    if (!labelle_platform_is_debuggable()) return;
+    const dir = labelle_platform_internal_data_path() orelse return;
     var path_buf: [600]u8 = undefined;
     const path = std.mem.printSentinel(&path_buf, "{s}/labelle_env", .{std.mem.span(dir)}, 0) catch return;
     const file = std.c.fopen(path.ptr, "rb") orelse return;

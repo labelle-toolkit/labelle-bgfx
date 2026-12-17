@@ -1,12 +1,5 @@
 const std = @import("std");
 const builtin = @import("builtin");
-// Build-time helpers from the labelle-android package (labelle-bgfx#149
-// phase 1e): NDK sysroot detection (`resolveNdk` / `addAndroidSysroot`) and
-// the native_app_glue locator (`nativeAppGlueDir`). This is the reason the
-// `labelle_android` dependency is EAGER (`b.dependency`, never
-// `lazyDependency`): a `build.zig`-level `@import` of a dependency's build
-// script resolves on every build, desktop and wasm included.
-const labelle_android = @import("labelle_android");
 // Which emsdk a wasm build uses (external EMSDK vs the emsdk package, #159).
 const emsdk_source = @import("emsdk_source.zig");
 // The manifest-v2 build hook (std-only). build.zig uses its `emLinkStep` for the
@@ -117,6 +110,80 @@ fn configureEnv(b: *std.Build, key: []const u8) ?[]const u8 {
 /// A package root is relative to the directory `zig build` runs in (packages
 /// live in the project's `zig-pkg/`), so it is made absolute here: the value
 /// is read by child processes whose working directory is not ours to assume.
+// ── Android NDK paths from the platform provider (labelle-bgfx#303) ────────
+// bgfx no longer depends on labelle-android. On Android the game's `android`
+// platform provider (labelle-android >= 0.11.0, assembler contract v1,
+// labelle-assembler#996) resolves the NDK and the assembler forwards what it
+// found as the three options below (`.platform_options` in
+// backend.manifest.v2.zon). Desktop and wasm builds never read them.
+
+/// The NDK sysroot paths an Android compile needs.
+const NdkPaths = struct {
+    /// `<ndk>/toolchains/llvm/prebuilt/<host>/sysroot`.
+    sysroot: []const u8,
+    /// `<sysroot>/usr/include`.
+    inc_common: []const u8,
+    /// `<sysroot>/usr/include/<triple>`.
+    inc_arch: []const u8,
+    /// `<sysroot>/usr/lib/<triple>/<api>`.
+    lib_path: []const u8,
+    /// The `__ANDROID_API__` the C is compiled against.
+    android_api: []const u8,
+    /// `<ndk>/sources/android/native_app_glue`.
+    native_app_glue: []const u8,
+};
+
+/// Shown when an Android build of bgfx gets no NDK options: the project has
+/// no platform provider, or an assembler that predates the contract.
+pub const missing_android_provider_message =
+    "labelle-bgfx >= 0.57.0 builds for Android only through the `android` platform provider. " ++
+    "Add labelle-android >= 0.11.0 to the project's .plugins and build with labelle-assembler >= 0.144.0, " ++
+    "which forwards the provider's -Dandroid_ndk_sysroot, -Dandroid_api and -Dandroid_native_app_glue to this package.";
+
+/// The NDK library triple for a 64-bit Android target, or null for any other
+/// arch (the provider refuses 32-bit Android before this runs).
+fn androidTriple(t: std.Target) ?[]const u8 {
+    return switch (t.cpu.arch) {
+        .aarch64 => "aarch64-linux-android",
+        .x86_64 => "x86_64-linux-android",
+        else => null,
+    };
+}
+
+/// Build the NDK paths from the provider's three options. Null when any is
+/// missing or the arch is not 64-bit Android.
+fn ndkFromOptions(
+    b: *std.Build,
+    t: std.Target,
+    sysroot: ?[]const u8,
+    api: ?[]const u8,
+    glue: ?[]const u8,
+) ?NdkPaths {
+    const root = sysroot orelse return null;
+    const level = api orelse return null;
+    const glue_dir = glue orelse return null;
+    const triple = androidTriple(t) orelse return null;
+    return .{
+        .sysroot = root,
+        .inc_common = b.pathJoin(&.{ root, "usr/include" }),
+        .inc_arch = b.pathJoin(&.{ root, "usr/include", triple }),
+        .lib_path = b.pathJoin(&.{ root, "usr/lib", triple, level }),
+        .android_api = level,
+        .native_app_glue = glue_dir,
+    };
+}
+
+/// Add the NDK system includes, the per-API library path, `__ANDROID_API__`
+/// and PIC to `mod`. Call it BEFORE `mod.addCSourceFile(s)`: include paths do
+/// not apply to sources already added.
+fn addNdkSysroot(b: *std.Build, mod: *std.Build.Module, n: NdkPaths) void {
+    mod.addSystemIncludePath(b.graph.cwdRelativePath(n.inc_common));
+    mod.addSystemIncludePath(b.graph.cwdRelativePath(n.inc_arch));
+    mod.addLibraryPath(b.graph.cwdRelativePath(n.lib_path));
+    mod.addCMacro("__ANDROID_API__", n.android_api);
+    mod.pic = true;
+}
+
 fn depPathString(b: *std.Build, dep: *std.Build.Dependency, sub_path: []const u8) []const u8 {
     const arena = b.graph.arena;
     const joined = dep.builder.root.join(arena, sub_path) catch @panic("OOM");
@@ -165,7 +232,7 @@ pub fn build(b: *std.Build) void {
 
     // Shared audio engine (pluggable-backends RFC, Phase 2). `src/audio.zig`
     // now forwards to `labelle_audio.Mixer(device_backend)`; the device modules
-    // (`audio_device.zig` on desktop, `labelle_android.aaudio` on Android)
+    // (`audio_device.zig` on desktop, the platform provider's `aaudio` on Android)
     // satisfy its `DeviceSink` contract. Wired into the `audio` module (and the host audio test module)
     // under the `labelle-audio` import key. Resolved on every target — the
     // mixer/decoder are pure Zig and compile for Android unchanged.
@@ -200,23 +267,20 @@ pub fn build(b: *std.Build) void {
     // they hand the surface across as an opaque `*anyopaque` (see
     // src/window.zig), so no C header is pulled in yet.
     //
-    // `ndk` is non-null only for Android. It is resolved ONCE, up front, so a
-    // missing NDK fails the build here with the package's actionable message
-    // before any module is wired; the per-module sysroot wiring below goes
-    // through `labelle_android.addAndroidSysroot` (labelle-bgfx#149 phase
-    // 1e — the helper bodies that used to live at the bottom of this file
-    // are the package's now). NDK selection rule: `ANDROID_NDK_HOME`, else
-    // the greatest `ANDROID_HOME/ndk/<version>` that HAS a sysroot (the
-    // `backend.hook.zig` rule; this file used to take the greatest dir and
-    // only then check it, so a stray/partial install could shadow a valid
-    // older NDK).
-    //
-    // `resolveNdk` reads ANDROID_NDK_HOME / ANDROID_HOME and probes the NDK on
-    // disk. Neither is part of Zig 0.17's configure cache key, so an Android
-    // configure is never cached (see `configureEnv`).
-    if (is_android) b.graph.poisonCache();
-    const ndk: ?labelle_android.NdkPaths = if (is_android) labelle_android.resolveNdk(b, target, .{}) else null;
-    if (ndk != null) {
+    // `ndk` is non-null only for an Android build that got the platform
+    // provider's options (labelle-bgfx#303, see `ndkFromOptions`). Without
+    // them every Android step and the `bgfx` artifact fail with
+    // `missing_android_provider_message`, and no NDK path is wired.
+    const ndk_sysroot_opt = b.option([]const u8, "android_ndk_sysroot", "Android NDK sysroot (forwarded by the android platform provider)");
+    const android_api_opt = b.option([]const u8, "android_api", "Android API level the C is compiled against (forwarded by the android platform provider)");
+    const app_glue_opt = b.option([]const u8, "android_native_app_glue", "The NDK's sources/android/native_app_glue dir (forwarded by the android platform provider)");
+    const ndk: ?NdkPaths = if (is_android) ndkFromOptions(b, target.result, ndk_sysroot_opt, android_api_opt, app_glue_opt) else null;
+    if (is_android and ndk == null) {
+        const fail = b.addFail(missing_android_provider_message);
+        b.default_step.dependOn(&fail.step);
+        bgfx_artifact.step.dependOn(&fail.step);
+    }
+    if (ndk) |n| {
         // zbgfx builds three separate static libs — `bx`, `bimg`, and
         // `bgfx` — each its own `*Compile` with its own `root_module`.
         // The consumer can only fetch the top-level `bgfx` artifact, but
@@ -224,13 +288,22 @@ pub fn build(b: *std.Build) void {
         // bgfx's link_objects to reach them, then apply the NDK sysroot
         // paths to every C/C++ module so all three find the Bionic
         // headers. (Include paths don't propagate across linkLibrary.)
-        _ = labelle_android.addAndroidSysroot(b, bgfx_artifact.root_module, target);
+        addNdkSysroot(b, bgfx_artifact.root_module, n);
         for (bgfx_artifact.root_module.link_objects.items) |lo| {
-            if (lo == .other_step) {
-                _ = labelle_android.addAndroidSysroot(b, lo.other_step.root_module, target);
-            }
+            if (lo == .other_step) addNdkSysroot(b, lo.other_step.root_module, n);
         }
     }
+
+    // What the Android modules import as `platform_provider` before the
+    // assembler injects the game's provider module (labelle-assembler#996
+    // `injectPlatformProvider` rewrites every module that declares the key).
+    // Without the injection a compile that reaches it stops with the stub's
+    // message instead of an unknown-import error.
+    const platform_provider_stub: ?*std.Build.Module = if (is_android) b.createModule(.{
+        .root_source_file = b.path("src/platform_provider_stub.zig"),
+        .target = target,
+        .optimize = optimize,
+    }) else null;
 
     // ── Gfx backend module ──────────────────────────────────────────
     // `link_libc = true` is required by `src/gfx/texture.zig`'s
@@ -262,7 +335,7 @@ pub fn build(b: *std.Build) void {
     // are attached when the consuming Compile step collects translation
     // units. On desktop the system libc headers resolve without extra
     // wiring. (The wasm build wires its emsdk sysroot in `buildWasm`.)
-    if (ndk != null) _ = labelle_android.addAndroidSysroot(b, gfx_mod, target);
+    if (ndk) |n| addNdkSysroot(b, gfx_mod, n);
 
     // stb_image implementation TU — defines STB_IMAGE_IMPLEMENTATION +
     // STBI_NO_STDIO and includes stb_image.h. This is what gives the bgfx
@@ -297,22 +370,12 @@ pub fn build(b: *std.Build) void {
     const input_opts_mod = input_opts.createModule();
     input_mod.addImport("build_options", input_opts_mod);
 
-    // Shared Android platform services (labelle-bgfx#149 phase 1): launch
-    // intent extras → env, the `android:debuggable` query, the #127 window
-    // relayout, the AAudio output device (#306) and the MediaCodec video +
-    // audio-track decoders (FP#549), as the ONE named module
-    // `labelle_android`. (The pure `yuv`/`planes` helpers now come from
-    // `labelle-core.video_frames`, #302.) The
-    // package compiles its own JNI C against the NDK sysroot it resolves
-    // itself and links `libaaudio` + `libmediandk`, so nothing here
-    // `addCSourceFile`s or links for it. Eager dependency: fetched on every
-    // target (tiny), imported by `gfx` (video), `audio` and `android_app`.
-    const android_dep = b.dependency("labelle_android", .{ .target = target, .optimize = optimize });
-    const labelle_android_mod = android_dep.module("labelle_android");
-    // Only Android code paths reference it (`gfx.zig`'s `AndroidVideoDecoder`
-    // and `video/backend.zig` are comptime-gated, #302). The import stays
-    // wired until the provider cutover removes the pin (#303).
-    gfx_mod.addImport("labelle_android", labelle_android_mod);
+    // Android platform services (the MediaCodec video decoder, AAudio, APK
+    // assets) come from the game's platform provider, labelle-android
+    // >= 0.11.0, under the `platform_provider` key (labelle-bgfx#303). Only
+    // Android code paths name it (`gfx.zig`'s `AndroidVideoDecoder` and
+    // `video/backend.zig` are comptime-gated), so desktop declares no key.
+    if (platform_provider_stub) |m| gfx_mod.addImport("platform_provider", m);
 
     // labelle-core, imported on EVERY target so `src/input.zig` can prove it
     // satisfies the engine input contract at comptime (`core.assertInput`) and
@@ -371,7 +434,7 @@ pub fn build(b: *std.Build) void {
         // NDK sysroot for the JNI glue's jni.h / android/*.h. Reuse the same
         // sysroot wiring bgfx/bx/bimg use; safe because `ndk` is non-null on
         // Android. Must precede the C source add (see addAndroidSysroot).
-        if (ndk != null) _ = labelle_android.addAndroidSysroot(b, input_mod, target);
+        if (ndk) |n| addNdkSysroot(b, input_mod, n);
     }
 
     // ── Audio backend module ────────────────────────────────────────
@@ -400,26 +463,24 @@ pub fn build(b: *std.Build) void {
     // Shared WAV decode + PCM mixer (Phase 2). `audio.zig` instantiates
     // `labelle_audio.Mixer(device_backend)` and forwards every public fn to it.
     audio_mod.addImport("labelle-audio", labelle_audio_mod);
-    // The Android output device (`labelle_android.aaudio`, #306 → #149 phase
-    // 1c). Wired on EVERY target: `audio.zig` reaches it only inside a dead
-    // comptime branch off Android (the `zglfw` pattern), and the package
-    // module itself links `libaaudio` on Android, so nothing here does.
-    audio_mod.addImport("labelle_android", labelle_android_mod);
+    // The Android output device (`aaudio`) and APK assets come from the
+    // platform provider (labelle-bgfx#303), which links `libaaudio` itself.
+    if (platform_provider_stub) |m| audio_mod.addImport("platform_provider", m);
     if (!is_android) {
         // ── miniaudio playback device (#297) — desktop only ─────────
         wireMiniaudio(b, audio_mod, target, optimize);
         // Desktop `loadMusicAsset` decodes MP3/OGG/WAV and resamples to the
         // device rate in-process (#213).
         audio_mod.addImport("labelle-audio-decode", labelle_audio_decode_mod);
-    } else if (ndk != null) {
-        // On Android the mixer is AAudio-backed via `labelle_android.aaudio`.
+    } else if (ndk) |n| {
+        // On Android the mixer is AAudio-backed via the provider's `aaudio`.
         // This module's own Zig source has no `@cInclude`, so the device-less
         // compile-check below emits its object without sysroot headers — but
         // apply the SAME NDK sysroot the other Android modules use so the lib
         // path / API level / PIC are wired for any consumer that actually
         // *links* it (e.g. the libgame.so app link). Desktop never reaches
         // this branch.
-        _ = labelle_android.addAndroidSysroot(b, audio_mod, target);
+        addNdkSysroot(b, audio_mod, n);
     }
 
     // ── Window backend module ───────────────────────────────────────
@@ -451,6 +512,22 @@ pub fn build(b: *std.Build) void {
     // CoreFoundation's preferred-languages list on macOS.
     window_mod.link_libc = true;
     if (target.result.os.tag == .macos) window_mod.linkFramework("CoreFoundation", .{});
+    if (ndk) |n| {
+        // The NativeActivity entry (labelle-bgfx#303). labelle-android's
+        // runtime owns `android_main` and the loop; the NDK's
+        // `android_native_app_glue.c` (the app thread, the looper and
+        // `ANativeActivity_onCreate`) is compiled here, from the glue dir the
+        // provider found, so the game's `.so` carries it once. `window.zig`
+        // registers the renderer's surface hooks with `core.platform`.
+        addNdkSysroot(b, window_mod, n);
+        window_mod.addIncludePath(b.graph.cwdRelativePath(n.native_app_glue));
+        window_mod.addCSourceFile(.{
+            .file = b.graph.cwdRelativePath(b.pathJoin(&.{ n.native_app_glue, "android_native_app_glue.c" })),
+            .flags = &.{ "-std=c11", "-Wall" },
+        });
+        window_mod.linkSystemLibrary("android", .{});
+        window_mod.linkSystemLibrary("log", .{});
+    }
 
     // ── Re-export native artifacts so consumers can link them ───────
     // bgfx is always re-exported. glfw is desktop-only (Android has no
@@ -1028,7 +1105,7 @@ pub fn build(b: *std.Build) void {
     // ── Unit tests for the Android touch feed (#145) ──
     // `src/android_touch.zig` is pure Zig: which motion actions reach the
     // touch state (hover does not) and which finger is the primary pointer
-    // (by id). android_input_event.zig only builds for Android, so test the
+    // (by id). android_events.zig only builds for Android, so test the
     // logic as its own root on the host.
     const android_touch_tests = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1120,18 +1197,6 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&run.step);
         material_diag_step.dependOn(&run.step);
     }
-
-    // Android activity-instance bgfx ownership (labelle-bgfx#143). Pure
-    // bookkeeping the NativeActivity shell drives, so it EXECUTES on the host;
-    // the shell itself only gets the Android compile-check below.
-    const android_owner_tests = b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/android_bgfx_owner.zig"),
-            .target = host_target,
-            .optimize = optimize,
-        }),
-    });
-    test_step.dependOn(&b.addRunArtifact(android_owner_tests).step);
 
     // The Android launch-intent → env mapping (#139) moved to labelle-android
     // (#149); its allow-list / decision tests run in THAT package's suite.
@@ -1364,8 +1429,11 @@ pub fn build(b: *std.Build) void {
     // work under cross-compilation (`-Dtarget=x86_64-windows-gnu`,
     // `-Dtarget=aarch64-linux-android`, etc.) where the host can't
     // execute the produced binary.
-    const window_tests = b.addTest(.{ .root_module = window_mod });
-    test_step.dependOn(&window_tests.step);
+    // Not on Android: see "Android: no compile-check here" below (labelle-bgfx#303).
+    if (!is_android) {
+        const window_tests = b.addTest(.{ .root_module = window_mod });
+        test_step.dependOn(&window_tests.step);
+    }
     // …and on a NATIVE build, actually RUN those tests (labelle-bgfx#61).
     //
     // Compile-checking alone shipped every `test` block in window.zig — and in
@@ -1401,8 +1469,10 @@ pub fn build(b: *std.Build) void {
     // forced it. Add an explicit compile-check so `zig build test
     // -Dtarget=aarch64-linux-android` covers all three Android modules
     // (gfx/window/input) as required by phase 2.
-    const gfx_tests = b.addTest(.{ .root_module = gfx_mod });
-    test_step.dependOn(&gfx_tests.step);
+    if (!is_android) {
+        const gfx_tests = b.addTest(.{ .root_module = gfx_mod });
+        test_step.dependOn(&gfx_tests.step);
+    }
     // And RUN it natively, for the same reason (and with the same link-only-when-
     // native shape) as `window_run` above: `gfx/render_target.zig`'s view-band
     // bookkeeping tests — the ids that must never collide, and #61's
@@ -1418,114 +1488,11 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(&b.addRunArtifact(gfx_run).step);
     }
 
-    // ── Compile-check audio.zig for the build target (Android) ──────
-    // On the host, the audio tests below RUN against the real miniaudio
-    // device backend (pinned to `host_target`). That run-test can't cover
-    // `-Dtarget=aarch64-linux-android`: the host can't execute a foreign
-    // binary, and the device-less Android path selects a different
-    // `device_backend`. So for Android we add an explicit compile-check
-    // off `audio_mod` (the build-target module, no miniaudio wired) that
-    // emits objects for aarch64-linux-android — proving the device-less
-    // mixer (#306) compiles for the target the generated
-    // `backend_bgfx_android` build will fetch. Depend on the *compile*
-    // step, never a run step (same reasoning as window/input above).
-    if (is_android) {
-        const audio_android_tests = b.addTest(.{ .root_module = audio_mod });
-        test_step.dependOn(&audio_android_tests.step);
-    }
-
-    // ── Android app-shell module (NativeActivity glue) ──────────────
-    // Phase 3 (#302): the hand-rolled NativeActivity entry (bgfx has no
-    // app shell of its own). Built ONLY for Android — it's the runtime
-    // glue that drives the ANativeWindow surface (phases 1–2 plumbed) and
-    // feeds touch into `input`. It compiles the NDK's
-    // `android_native_app_glue.c` (which provides the app thread + looper
-    // + `ANativeActivity_onCreate`) and exports our `android_main`.
-    //
-    // We build it as its OWN object compile-check rather than wiring it
-    // into the gfx/window/input modules: the full `.so` link (EGL /
-    // GLESv3 / libandroid / liblog) is phase 4 (#303), so here we only
-    // prove the module + glue + touch wiring COMPILE for
-    // aarch64-linux-android. The android libs the shell references
-    // (`android`, `log`) are declared on the module so they're recorded
-    // for the eventual link, but we depend on the *compile* step (object
-    // emission), never a run/link step that would demand those libs be
-    // present on the host.
-    if (ndk != null) {
-        const android_app_mod = b.addModule("android_app", .{
-            .root_source_file = b.path("src/android_app.zig"),
-            .target = target,
-            .optimize = optimize,
-            .link_libc = true,
-        });
-        // android_app drives window + input directly.
-        android_app_mod.addImport("window", window_mod);
-        android_app_mod.addImport("input", input_mod);
-        android_app_mod.addImport("zbgfx", zbgfx_mod);
-        // Intent extras → env, `isDebuggable`, window relayout (#149).
-        android_app_mod.addImport("labelle_android", labelle_android_mod);
-        // `core.android` input-event listeners (#293). The same `core_mod` as
-        // `input`, which the generated Android build unifies the app's core
-        // onto, so a plugin's listeners and this dispatch share one list.
-        android_app_mod.addImport("labelle-core", core_mod);
-
-        // Vendor the NDK's native_app_glue: its include dir (for
-        // <android_native_app_glue.h>) and its single C TU. The glue needs
-        // the Bionic headers (android/native_window.h, looper.h, input.h),
-        // which the NDK sysroot supplies — apply the same sysroot wiring
-        // bgfx/bx/bimg use. The glue dir is resolved from the SAME NDK the
-        // sysroot came from (both go through the package's NDK root).
-        _ = labelle_android.addAndroidSysroot(b, android_app_mod, target);
-        const glue_dir = labelle_android.nativeAppGlueDir(b) orelse
-            @panic("Could not find native_app_glue in the NDK (sources/android/native_app_glue).");
-        android_app_mod.addIncludePath(b.graph.cwdRelativePath(glue_dir));
-        android_app_mod.addCSourceFile(.{
-            .file = b.graph.cwdRelativePath(b.pathJoin(&.{ glue_dir, "android_native_app_glue.c" })),
-            .flags = &.{ "-std=c11", "-Wall" },
-        });
-
-        // The JNI helpers this shell used to compile here — the debuggable
-        // query (labelle-assembler#737), the #127 window relayout and the
-        // #139 intent-extras read — live in labelle-android now (#149), which
-        // compiles them into `labelle_android_mod` against its own sysroot.
-
-        // Declare the android libs the shell references for the eventual
-        // (phase-4) link. These are recorded on the module's link inputs;
-        // the compile-check below depends only on object emission, so a
-        // missing lib on the host can't break the build here.
-        android_app_mod.linkSystemLibrary("android", .{});
-        android_app_mod.linkSystemLibrary("log", .{});
-
-        // Compile-check: a test binary off the android_app module pulls
-        // the full graph (android_app + native_app_glue C + window/input,
-        // no zglfw) and emits objects for aarch64-linux-android. We depend
-        // on the *compile* step (`&t.step`), NOT a run step — the host
-        // can't execute an aarch64-linux-android binary, and we explicitly
-        // avoid a link that would need EGL/GLESv3 (phase 4).
-        const android_app_tests = b.addTest(.{ .root_module = android_app_mod });
-        test_step.dependOn(&android_app_tests.step);
-
-        // ── No `android-app` step here (REMOVED) ────────────────────────
-        // There used to be a `zig build android-app` step that linked a
-        // standalone `libgame.so` from `example/android_video.zig`. That file
-        // was NEVER committed — `git log --all -- example/android_video.zig`
-        // returns nothing — so the step could not build on any checkout since
-        // the day it was written, and nothing in CI exercised it.
-        //
-        // It is not being repaired, because it should not exist: an Android app
-        // in this toolkit is built by the labelle CLI, which drives the
-        // assembler's generate → build → package flow over a `project.labelle`
-        // (see `examples/bgfx-android`, which CI's `android-example` job DOES
-        // cross-build). A backend repo carrying its own bespoke Android app
-        // target duplicates that pipeline and drifts from it.
-        //
-        // What stays is the Android COMPILE-CHECK above (`android_app_tests`):
-        // it proves this backend's Android module graph — shell +
-        // native_app_glue + window/input — still compiles for
-        // aarch64-linux-android on every `zig build test`, which is the part
-        // that genuinely belongs to the backend. The link, package and deploy
-        // belong to the CLI.
-    }
+    // ── Android: no compile-check here (labelle-bgfx#303) ───────────
+    // The Android modules import `platform_provider`, which only the game's
+    // build supplies (the assembler injects labelle-android's module), so this
+    // package cannot compile them alone. CI's android-example job builds a
+    // real `libgame.so` through the assembler instead (test/android-provider).
 
     // ── Audio backend tests ─────────────────────────────────────────
     // Build + run the audio module's unit tests (spinlock, mixer, WAV
@@ -1547,7 +1514,7 @@ pub fn build(b: *std.Build) void {
     const labelle_audio_host_dep = b.dependency("labelle_audio", .{ .target = host_target, .optimize = optimize });
     audio_test_mod.addImport("labelle-audio", labelle_audio_host_dep.module("labelle-audio"));
     audio_test_mod.addImport("labelle-audio-decode", labelle_audio_host_dep.module("labelle-audio-decode"));
-    // No `labelle_android` import here: `audio.zig` names it only inside its
+    // No `platform_provider` import here: `audio.zig` names it only inside its
     // dead `is_android` comptime branch, which Sema never reaches on the host.
     wireMiniaudio(b, audio_test_mod, host_target, optimize);
     const audio_tests = b.addTest(.{ .root_module = audio_test_mod });

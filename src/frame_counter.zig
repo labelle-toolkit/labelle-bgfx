@@ -5,9 +5,11 @@
 //! (every init path, including Android surface-restore re-inits) or goes down
 //! (`bgfx.shutdown`), and `presented()` after each per-frame `bgfx.frame()`.
 //!
-//! The value is exported over the C ABI as `labelle_bgfx_frames_presented` on
-//! every platform. A host (e.g. labelle-android's crash guard) resolves it at
-//! runtime with `dlsym(RTLD_DEFAULT, "labelle_bgfx_frames_presented")` and
+//! The value is exported over the C ABI as `labelle_renderer_frames_presented`
+//! on every platform (renamed from `labelle_bgfx_frames_presented` in
+//! labelle-bgfx#303; labelle-android >= 0.11.0 looks up both). A host (e.g.
+//! labelle-android's crash guard) resolves it at runtime with
+//! `dlsym(RTLD_DEFAULT, "labelle_renderer_frames_presented")` and
 //! reads it from its own thread — hence the atomic. Monotonic ordering is
 //! enough: readers only need an eventually-visible count, not ordering against
 //! other memory.
@@ -45,14 +47,14 @@ pub const Counter = struct {
     }
 };
 
-/// The process-wide counter behind `labelle_bgfx_frames_presented`.
+/// The process-wide counter behind `labelle_renderer_frames_presented`.
 pub var global: Counter = .{};
 
 /// Number of frames submitted via `bgfx.frame()` since the last successful
 /// `bgfx.init` (reset to 0 on every init, including surface-restore re-inits,
 /// and after `bgfx.shutdown`). C ABI, exported on every platform; safe to call
 /// from any thread.
-export fn labelle_bgfx_frames_presented() callconv(.c) u64 {
+export fn labelle_renderer_frames_presented() callconv(.c) u64 {
     return global.get();
 }
 
@@ -94,7 +96,7 @@ test "exported symbol reads the global counter" {
     defer global.reset();
     global.presented();
     global.presented();
-    try std.testing.expectEqual(@as(u64, 2), labelle_bgfx_frames_presented());
+    try std.testing.expectEqual(@as(u64, 2), labelle_renderer_frames_presented());
     global.reset();
-    try std.testing.expectEqual(@as(u64, 0), labelle_bgfx_frames_presented());
+    try std.testing.expectEqual(@as(u64, 0), labelle_renderer_frames_presented());
 }

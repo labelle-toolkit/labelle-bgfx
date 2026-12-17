@@ -8,25 +8,30 @@ deploy now through the `android` provider).
 
 ## How it works
 
-`labelle-assembler generate --platform android` emits a `build.zig` that:
+The project declares the `android` platform provider, labelle-android 0.11.0
+(#303). `labelle-assembler generate --platform android` (0.144.0 or newer)
+emits a `build.zig` that:
 
+- runs the provider's `configure` (NDK sysroot, API level, native_app_glue)
+  and forwards the result to the bgfx backend's build,
 - fetches the bgfx backend for `aarch64-linux-android` (gfx/input/audio/window
-  built Android-capable; zglfw — desktop-only — omitted),
-- pulls the `android_app` module (the hand-rolled NativeActivity glue +
-  `android_native_app_glue.c`, exported via `backend_app`),
+  built Android-capable; zglfw — desktop-only — omitted; the NDK's
+  `android_native_app_glue.c` compiled into `window`),
+- injects labelle-android's module into bgfx's Android modules and the game
+  root as `platform_provider`,
 - builds the game as a **shared library** (`libgame.so`) and links the NDK
   libs (`android`, `log`, `EGL`, `GLESv3`, `m`, `dl`).
 
-The generated `main.zig` **owns the `android_main` entry**: it registers a
-one-shot engine-init callback (fired once bgfx is live on `INIT_WINDOW`) and a
-per-frame tick callback with the bgfx shell, then hands the event/frame loop to
-`android_app.run`. (The bgfx desktop template keeps its linear `pub fn main()`
-loop — unchanged.)
+The generated `main.zig` **owns the `android_main` entry**: it registers
+bgfx's `core.platform` surface hooks and touch listener, the game's init,
+frame and surface-loss callbacks, and the keyboard and quit seams with
+labelle-android's runtime, then hands it the loop (`android_app.run`).
+(The bgfx desktop template keeps its linear `pub fn main()` loop — unchanged.)
 
 ## Run it on a device: the `android` provider
 
-Use Zig 0.17.1 and labelle-cli 5.0.0 (assembler 0.128.0). The example
-already pins [labelle-android 0.8.0](https://github.com/labelle-toolkit/labelle-android)
+Use Zig 0.17.1 and labelle-cli 5.3.2 (assembler 0.144.0). The example
+already pins [labelle-android 0.11.0](https://github.com/labelle-toolkit/labelle-android)
 in `labelle.providers.lock`; `providers/android.json` holds the APK settings.
 
 ```sh
@@ -36,7 +41,7 @@ labelle android doctor                                  # SDK/NDK/JDK tools, che
 labelle run --platform=android                          # Debug: build → package → install → launch
 labelle run --platform=android --optimize=ReleaseFast   # judge performance on this one only
 labelle bundle --platform=android --build-number=1      # the release APK
-adb logcat -s labelle BGFX      # "bgfx: INIT_WINDOW surface WxH" → "sprite shaders initialized"
+adb logcat -s labelle BGFX      # "bgfx: surface created WxH" → "sprite shaders initialized"
 ```
 
 `labelle build --platform=android` packages `zig-out/apk/game.apk` under
@@ -44,12 +49,9 @@ adb logcat -s labelle BGFX      # "bgfx: INIT_WINDOW surface WxH" → "sprite sh
 installs and launches it (the `deploy` hook). The generated `main` routes
 `std.log` to logcat under the tag `labelle` in every optimize mode.
 
-bgfx 0.44.0 pins the same labelle-android release. The provider plugin and
-the backend still resolve to two `labelle_android` packages (the plugin is a
-`.path` dependency, the backend's is url+hash), so bgfx's build hook points
-the backend's imports at the plugin's module and the JNI C links once
-(labelle-cli#405 D11). [`test/android-provider`](../../test/android-provider)
-is the CI fixture for that.
+bgfx pins no labelle-android of its own (#303): the provider plugin is the
+one copy in the build. [`test/android-provider`](../../test/android-provider)
+is the CI fixture that checks the link.
 
 ## Build libgame.so by hand (what CI runs)
 

@@ -77,36 +77,10 @@
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
             .hash = "zglfw-0.10.0-dev-zgVDNKO8IQAbkQrglgCNknVxpoBaT_vIk3j6UQw4m2es",
         },
-        // Shared Android platform services (labelle-bgfx#149 phase 1): the
-        // launch-intent extras → env mapping, the `android:debuggable` query,
-        // the stuck-window relayout (JNI C compiled INSIDE the package — it
-        // owns the NDK sysroot helper), the AAudio output device (#306; the
-        // package links `libaaudio`) and the MediaCodec video + audio-track
-        // decoders with the shared `yuv`/`planes` helpers (FP#549; links
-        // `libmediandk`). One named module, `labelle_android`, imported by
-        // `gfx`, `audio` and `android_app`. Eager (not lazy): `build.zig`
-        // `@import`s its build helpers (`resolveNdk` / `addAndroidSysroot` /
-        // `nativeAppGlueDir`, phase 1e) at the top level, which resolves the
-        // package on every build — desktop and wasm included.
-        // Pinned to the labelle-android v0.8.0 release tag (v0.7.0 ported to Zig 0.17.1). v0.7.0 adds `text_input`, the on-screen keyboard (#222); v0.6.0 exposes APK asset file descriptors. v0.2.0 added the
-        // `android` CLI provider (labelle-cli#405); v0.4.0 adds the renderer
-        // setting and Vulkan crash guard (labelle-bgfx#172) and
-        // `activity.finish`, which `android_app.zig` calls when the game
-        // quits (FP#979). NEVER a
-        // committed `.path`: `.labelle/deps/labelle-bgfx` is a copy, so a
-        // relative path would not resolve from an assembled game.
-        //
-        // A project that lists the `android` provider plugin gets the same
-        // package a second time, as a `.path` plugin dep. Zig does not merge a
-        // `.path` dep with this url+hash dep, even at the same release, so two
-        // copies of the JNI C would reach `libgame.so` (labelle-cli#405 D11).
-        // `backend.hook.zig` `unifyLabelleAndroid` points this backend's
-        // `labelle_android` imports at the plugin's module; CI's
-        // test/android-provider fixture checks the link.
-        .labelle_android = .{
-            .url = "https://github.com/labelle-toolkit/labelle-android/archive/refs/tags/v0.8.0.tar.gz",
-            .hash = "labelle_android-0.8.0-sErgQhi0EgDd7eKgtY4JtslNMp-_GcSAp8mb9z_l2lJL",
-        },
+        // No labelle-android pin (labelle-bgfx#303): on Android the game's
+        // `android` platform provider (labelle-android >= 0.11.0) supplies the
+        // NDK options and the `platform_provider` module, so desktop and wasm
+        // builds fetch no Android package.
         // labelle-core (#310 Stage 4 + #386 Phase 3). The bgfx Android backend
         // adapter (`src/android.zig`) imports core for the `AndroidBackendContext`
         // type it hands to `registerAndroidBackend`; `src/window.zig` and
@@ -130,7 +104,7 @@
         // `-Dcore-source=/path/to/labelle-core/src/root.zig`.
         // PINNED TO v3.2.0: v3.0.0 was the first core release for Zig 0.17.1
         // (2.x does not build on 0.17), and v3.1.0 adds `core.android`, whose
-        // input-event listeners `src/android_input_event.zig` dispatches to
+        // input-event listeners `src/android_events.zig` joins
         // (labelle-bgfx#293). v3.2.0 adds `core.video_frames`, the YUV/plane/
         // colour helpers the video paths share (labelle-bgfx#302).
         .labelle_core = .{

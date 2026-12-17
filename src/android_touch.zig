@@ -1,7 +1,7 @@
 //! Android touch: which motion events feed the touch state, and which finger
 //! is the primary pointer (labelle-bgfx#145).
 //!
-//! `android_input_event.zig` reads the `AMotionEvent` and hands the masked
+//! `android_events.zig` reads the `AMotionEvent` and hands the masked
 //! action, the action's pointer index and every pointer (id, x, y) to
 //! `Tracker.apply`; the returned `Update` says what to push into `input.zig`.
 //! Pure Zig (no NDK calls), so it is tested on the host.

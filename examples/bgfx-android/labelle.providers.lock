@@ -5,9 +5,9 @@
     {
       "package": "android",
       "repo": "labelle-toolkit/labelle-android",
-      "version": "0.8.0",
-      "commit": "2259e33f6e7d35a3644329ffe52142a56237313e",
-      "sha256": "91500cf22a07eac9dfb05e90addc06e1be8be891d4ae0de7e5494a14fc85d54e"
+      "version": "0.11.0",
+      "commit": "ca9e5599136e15d46d4f33f4e29dc103a28bdabe",
+      "sha256": "e5c1588de065a1ea67c9d5d93197e0848aceac6cba77c0745c668de51abe3252"
     }
   ]
 }

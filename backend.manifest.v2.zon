@@ -15,21 +15,14 @@
     //     (design §7 golden cell). HOOKLESS on desktop:
     //     the enum `link_bgfx` links the `bgfx` + `glfw` artifacts, no per-OS
     //     frameworks — pure declarative graph data. `.target = .native`.
-    //   - ANDROID: `loop_style = .callback` (the NativeActivity runtime owns the
-    //     loop; the generated `main.zig` registers init/tick callbacks on the
-    //     `android_app` shell and calls `run`). This is the HOOK-BEARING conversion:
-    //     `resolve_target` picks the ABI before any `b.dependency`, and `post_wire`
-    //     supplies the bgfx-Android NDK residual (`addLibraryPath` + libc.txt — the
-    //     non-declarative NDK ordering the v1 manifest flagged as "not declarative").
-    //     `.target = .resolved`, `.package = .apk`.
-    //
-    // The `android_app` extra module is the load-bearing correctness bit (design §3
-    // review-correction #3): the enum path pulls it as `backend_dep.module("android_app")`
-    // and publishes it to the generated root under the alias `backend_app`, and the
-    // generated `main.zig` imports the NativeActivity shell via `@import("backend_app")`
-    // (see `templates/android.txt`). The DEFAULT alias would be `backend_android_app`,
-    // which breaks that import — so this module MUST declare
-    // `.root_alias = "backend_app"`.
+    //   - ANDROID: `loop_style = .callback` (labelle-android's NativeActivity
+    //     runtime owns the loop; the generated `main.zig` registers bgfx's
+    //     surface hooks and the game's callbacks with it and calls `run`, #303).
+    //     This is the HOOK-BEARING conversion: `resolve_target` picks the ABI
+    //     before any `b.dependency`, and `post_wire` supplies the bgfx-Android NDK
+    //     residual (`addLibraryPath` + libc.txt). `.target = .resolved`,
+    //     `.package = .apk`. The NDK paths for bgfx's own C come from the
+    //     `android` platform provider (`.platform_options` below).
     //
     // Core-diamond: bgfx-Android's `input` module imports `labelle-core` (HYPHEN
     // key) directly for the `AndroidBackendContext` vtable (#310), handled
@@ -89,10 +82,9 @@
     .post_fx_passes = .{ .bloom, .vignette, .color_grade, .crt },
 
     // root_alias defaults to `backend_<name>`, so the generated root imports these
-    // as `backend_gfx`/`backend_input`/… exactly as the enum path does. The
-    // platform-only `android_app` module (bgfx-Android's NativeActivity shell) is
-    // declared under `.platforms.android.extra_modules` with an explicit
-    // `root_alias = "backend_app"`.
+    // as `backend_gfx`/`backend_input`/… exactly as the enum path does. bgfx has
+    // no Android-only module since labelle-bgfx#303: the NativeActivity runtime
+    // is labelle-android's (the game's `platform_provider`).
     .modules = .{
         .{ .name = "gfx", .source = "src/gfx.zig" },
         .{ .name = "input", .source = "src/input.zig" },
@@ -105,6 +97,12 @@
     // android (enum `backend_bgfx` + `backend_bgfx_android`), so it belongs in the
     // base. Option NAMES are declarative;
     // VALUES come from the closed predicate set (design §4).
+    // labelle-bgfx#303 (platform provider contract v1, labelle-assembler#996):
+    // the `android` provider's `configure` result fields the assembler forwards
+    // to this package's build as `-D<name>` on Android. Older assemblers ignore
+    // the field.
+    .platform_options = .{ "android_ndk_sysroot", "android_api", "android_native_app_glue" },
+
     .dep_options = .{
         .{ .name = "gui_enabled", .value = .gui_is_imgui },
     },
@@ -145,9 +143,9 @@
         },
         .android = .{
             .entry = "templates/android.txt",
-            // bgfx-Android is a NativeActivity CALLBACK backend: the runtime owns
-            // the loop and the generated main registers init/tick callbacks on the
-            // `android_app` shell (contrast desktop's `.loop`). This is the whole
+            // bgfx-Android is a NativeActivity CALLBACK backend: labelle-android's
+            // runtime owns the loop and the generated main registers init/tick
+            // callbacks with it (contrast desktop's `.loop`). This is the whole
             // point of per-platform `loop_style` (design §3).
             .loop_style = .callback,
             // #461: the bgfx-Android callback SHAPE as manifest data (was the
@@ -168,17 +166,6 @@
             // backend's own build.zig, so the artifact needs no `.pic` here — enum
             // `android_link_bgfx` links it without touching its module.
             .artifacts = .{.{ .name = "bgfx" }},
-            // The NativeActivity shell module (enum `backend_bgfx_android`): pulled as
-            // `backend_dep.module("android_app")` and published to the generated root
-            // under the alias `backend_app` (enum `android_exe_app_import`), which the
-            // generated `main.zig` imports as `@import("backend_app")` (see
-            // `templates/android.txt`). The default `backend_<name>` alias would be
-            // `backend_android_app` and break that import — so this MUST set
-            // `.root_alias = "backend_app"` (design §3 review-correction #3, the
-            // load-bearing correctness bit).
-            .extra_modules = .{
-                .{ .name = "android_app", .root_alias = "backend_app", .source = "src/android_app.zig" },
-            },
             // Empty per-platform list → inherits the base `gui_enabled` UNCHANGED
             // (design §3 merge contract) — matching the enum `backend_bgfx_android`,
             // which forwards only `gui_enabled`.

@@ -1,28 +1,44 @@
-// bgfx Android lifecycle (NativeActivity).
+// bgfx Android lifecycle (NativeActivity), labelle-bgfx#303.
 //
-// Unlike the bgfx DESKTOP template — which owns a linear
-// `pub fn main() { init; while (!shouldClose) { tick; render } }` body —
-// the Android shell (`backends/bgfx/src/android_app.zig`) owns the event +
-// frame loop. The NativeActivity glue calls our exported `android_main`
-// on a dedicated app thread; from there `android_app.run(app)` pumps the
-// ALooper, brings bgfx up on `INIT_WINDOW`, and calls back into the game
-// once per frame (`tick_fn`) plus once at surface-ready (`init_fn`).
+// The NativeActivity runtime is labelle-android's (>= 0.11.0), the game's
+// `android` platform provider: the assembler injects its module as
+// `platform_provider`. The runtime owns the event + frame loop and decides
+// which activity instance holds the surface (#143). It reports the surface
+// through `core.platform`, where bgfx registered its renderer hooks
+// (`window.android_renderer_hooks`), and calls back into the game:
+//   * `gameInit`  — engine + scene init, once per process, after the first
+//                   surface is up (`setInitCallback`).
+//   * `gameFrame` — one engine frame: tick + render (`setTickCallback`).
+//   * `gameSurfaceLost` / `gameSurfaceRestored` — around every later
+//                   surface cycle.
+// Input reaches bgfx through a `core.android` listener
+// (`backend_input.android_events`), the on-screen keyboard through the
+// runtime's `setTextInputSource`, and `game.quit()` through `setQuitQuery`.
 //
-// So this template inverts the desktop body into three callbacks:
-//   * `gameInit`  — engine + scene init, fired ONCE after bgfx is live
-//                   (registered via `android_app.setInitCallback`).
-//   * `gameFrame` — one engine frame: tick + render (registered via
-//                   `android_app.setTickCallback`).
-//   * `android_main` — the C entry the glue calls. Registers the two
-//                   callbacks, then hands the loop to `android_app.run`.
-//
-// `labelle_provides_android_main` tells the backend's `android_app.zig` to
-// suppress ITS own `android_main` export (otherwise a duplicate symbol);
-// the game owns the entry so it can register callbacks before the loop.
-const android_app = @import("backend_app");
+// `labelle_android_runtime` + `labelle_core` turn the runtime on for this
+// game; `labelle_provides_android_main` keeps its own `android_main` export
+// off, because this file exports one (below) that registers everything before
+// the loop starts.
+const android_app = @import("platform_provider").runtime.active;
 const BackendGfxType = @import("backend_gfx");
 
+pub const labelle_android_runtime = true;
+pub const labelle_core = engine.core;
 pub const labelle_provides_android_main = true;
+
+// The runtime shape this template relies on (platform provider contract v1,
+// labelle-bgfx#303). Checked here so an older or different provider fails
+// with this message rather than an unknown-member error further down.
+comptime {
+    for ([_][]const u8{
+        "run",                        "setInitCallback",        "setTickCallback",
+        "setSurfaceLostCallback",     "setSurfaceRestoredCallback", "setImmersiveCallback",
+        "setTextInputSource",         "setQuitQuery",           "internalDataPath",
+        "isDebuggable",
+    }) |name| {
+        if (!@hasDecl(android_app, name)) @compileError("labelle-bgfx: the platform provider's `runtime.active` has no `" ++ name ++ "`. Pin labelle-android >= 0.11.0.");
+    }
+}
 
 // Route zig `std.log` to Android logcat (tag "labelle"). Without a `logFn`,
 // std.log writes to stderr — invisible in `adb logcat` — so engine/backend
@@ -59,19 +75,11 @@ fn androidLogFn(
     _ = __android_log_write(prio, "labelle", text);
 }
 
-// Android backend seam (#310 Stage 4). The engine's `src/android.zig` no
-// longer links any backend symbol directly — it routes its Android JNI calls
-// (immersive mode) through an `AndroidBackendContext` vtable
-// the active backend registers at startup (`registerAndroidBackend`). The bgfx
-// backend's adapter (`backends/bgfx/src/android.zig`, surfaced as
-// `backend_input.android`) builds that context from the bgfx NativeActivity
-// shell's stored `ANativeActivity*` (`labelle_bgfx_get_native_activity`).
-// `gameInit` registers it once at startup. Gamepads come from the
-// labelle-gamepad plugin, through `core.android`.
-//
-// This replaces the previous compat shims (`sapp_android_get_native_-
-// activity`, inert `labelle_android_gamepad_init/_shutdown`): the `.so` now
-// exports a REAL JNI bridge and no fake `sapp_*` symbols.
+// `{{android_backend_register}}` (assembler-emitted, before `run`) hands
+// core the running ANativeActivity through bgfx's `backend_input.android`
+// adapter, for the engine's immersive mode. The runtime also installs it as
+// the `core.android` activity provider once `run` starts. Gamepads come from
+// the labelle-gamepad plugin, through `core.android`.
 
 {{module_vars}}var g: AssembledGame = undefined;
 {{hooks_init_block}}
@@ -79,7 +87,7 @@ var gpa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
 
 // ── Device verification hooks (labelle-assembler#737) ────────────────────
 // The desktop template resolves `LABELLE_FIXED_DT` and `LABELLE_SCREENSHOT_PATH`
-// into loop-locals; the Android shell owns the loop, so the equivalents live at
+// into loop-locals; the Android runtime owns the loop, so the equivalents live at
 // file scope and are resolved ONCE in `gameInit` — the frame path never pays
 // for a lookup. Mirrors how `wasm.txt` hoists its `fixed_dt`.
 //
@@ -156,7 +164,6 @@ fn loadKnobFile() void {
     // about its own `ApplicationInfo.FLAG_DEBUGGABLE` and fails closed, so a
     // release build ignores a stale file. `@hasDecl` so an older backend still
     // builds — there it degrades to "no file channel", never to "ungated".
-    if (comptime !@hasDecl(android_app, "isDebuggable")) return;
     if (!android_app.isDebuggable()) return;
     const dir_c = android_app.internalDataPath() orelse return;
     var path_buf: [512]u8 = undefined;
@@ -277,8 +284,8 @@ const target_fps: u32 = {{fps}};
 
 // {{platform_comment}}
 // One-shot surface-ready init: bgfx is already up against the
-// ANativeWindow surface (the shell called `window.initWindow` on
-// INIT_WINDOW just before firing this). Build the game, wire hooks, and
+// ANativeWindow surface (the runtime reported it through `core.platform`
+// just before firing this). Build the game, wire hooks, and
 // run the project's setup/scene-load code. Runs on the app thread, once.
 fn gameInit() callconv(.c) void {
     const allocator = gpa.allocator();
@@ -338,17 +345,22 @@ fn gameInit() callconv(.c) void {
     // the wall-clock path has to be anchored to the same instant: the first
     // frame.
     loop_start_ns = engine.nowNs();
+
+    // Plugins registered their `core.android` listeners during init (the
+    // labelle-gamepad source takes controller events, BACK included): keep
+    // bgfx's touch/text listener behind them.
+    @import("backend_input").android_events.keepLast();
 }
 
 // Per-frame tick: advance the engine, then render through bgfx. Mirrors
 // the desktop template's loop body (tick → beginFrame → render →
-// endFrame). The shell only calls this while the surface is live and
+// endFrame). The runtime only calls this while the surface is live and
 // the activity is resumed.
 fn gameFrame() callconv(.c) void {
     // Honor `game.quit()` (e.g. the menu Exit button), exactly as the desktop
     // loop does: the engine only flips its `running` flag, so forward it to
-    // `window.requestQuit()`. The shell sees the request after this frame and
-    // asks the platform to close the app (FP#979); until the activity is
+    // `window.requestQuit()`. The runtime sees the request after this frame
+    // (`setQuitQuery`) and asks the platform to close the app (FP#979); until the activity is
     // gone, don't tick/render a game that has already quit. Gated so backends
     // that predate `requestQuit` still build.
     if (comptime @hasDecl(window, "requestQuit")) {
@@ -418,12 +430,11 @@ fn gameFrame() callconv(.c) void {
     window.endFrame();
 }
 
-// GPU-context-loss trampolines (epic #386 Phase 4). On Android,
-// APP_CMD_TERM_WINDOW destroys the GPU surface + every bgfx texture/shader,
-// and APP_CMD_INIT_WINDOW later recreates it. The bgfx shell fires these via
-// `setSurfaceLostCallback` / `setSurfaceRestoredCallback`; we forward to the
-// engine's `Game.surfaceLost()` / `surfaceRestored()`. `@hasDecl`-gated so an
-// OLDER engine without those methods still compiles (the call folds away).
+// GPU-context-loss trampolines (epic #386 Phase 4). On Android a lost
+// window destroys the GPU surface + every bgfx texture/shader, and a later
+// one recreates it. The runtime fires these around that cycle; we forward to
+// the engine's `Game.surfaceLost()` / `surfaceRestored()`. `@hasDecl`-gated
+// so an OLDER engine without those methods still compiles.
 fn gameSurfaceLost() callconv(.c) void {
     if (@hasDecl(@TypeOf(g), "surfaceLost")) g.surfaceLost();
 }
@@ -431,18 +442,32 @@ fn gameSurfaceRestored() callconv(.c) void {
     if (@hasDecl(@TypeOf(g), "surfaceRestored")) g.surfaceRestored();
 }
 
+fn textInputWanted() bool {
+    return @import("backend_input").wantsTextInput();
+}
+fn textInputTyped(typed: []const i32) void {
+    @import("backend_input").applyAndroidTypedText(typed);
+}
+fn textInputTapped() bool {
+    return @import("backend_input").android_events.takeTap();
+}
+fn quitWanted() bool {
+    return window.quitRequested();
+}
+
 // {{entry_comment}}
-// The NativeActivity glue (`android_native_app_glue.c`, compiled into the
-// `android_app` module) declares `extern void android_main(struct
-// android_app*)` and calls it on the app thread. We register the game's
-// init + frame callbacks, then hand the event/frame loop to the shell.
-export fn android_main(app: *android_app.android_app) callconv(.c) void {
+// The NativeActivity glue (`android_native_app_glue.c`, compiled into
+// bgfx's `window` module) calls `android_main` on the app thread. Register
+// bgfx's surface hooks and input listener, the game's callbacks and the
+// keyboard / quit seams, then hand the loop to labelle-android's runtime.
+export fn android_main(app: *@import("platform_provider").runtime.app.android_app) callconv(.c) void {
+    engine.core.platform.setRendererHooks(window.android_renderer_hooks);
+    @import("backend_input").android_events.register();
     android_app.setInitCallback(&gameInit);
     android_app.setTickCallback(&gameFrame);
-    // GPU-context-loss callbacks (#386 Phase 4): the shell fires these around
-    // the TERM_WINDOW teardown / INIT_WINDOW restore so the engine can drop
-    // and rebuild its GPU catalog (sprites) across a surface cycle.
     android_app.setSurfaceLostCallback(&gameSurfaceLost);
     android_app.setSurfaceRestoredCallback(&gameSurfaceRestored);
+    android_app.setTextInputSource(.{ .wants = &textInputWanted, .apply = &textInputTyped, .take_tap = &textInputTapped });
+    android_app.setQuitQuery(&quitWanted);
 {{android_backend_register}}{{immersive_register}}    android_app.run(app);
 }

@@ -2,7 +2,7 @@
 //!
 //! `fs_yuv` used to hard-code the BT.601 limited-range matrix. The Android
 //! decoder now reports each stream's colour metadata
-//! (`labelle_android.video.ColorSpace`: standard bt709 / bt601, range limited /
+//! (labelle-android `video.ColorSpace`: standard bt709 / bt601, range limited /
 //! full), and its CPU path already converts with the matching `yuv.Matrix`. This
 //! module turns that same matrix into the two `vec4` uniforms `fs_yuv` reads, so
 //! the GPU path agrees with the CPU path for every stream:
