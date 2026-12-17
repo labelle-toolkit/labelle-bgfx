@@ -407,6 +407,15 @@ jobs:
                      labelle_platform_display_scale labelle_renderer_frames_presented; do
             once "$sym"
           done
+          # labelle-bgfx#315: the fixture's video_probe script opens a video,
+          # so the MediaCodec decoder and the YUV matrix hand-off are compiled
+          # in. Before #315 nothing in CI compiled that path, and it did not
+          # build on Zig 0.17.1.
+          undefined_syms=$(nm -D --undefined-only "$so" | awk '{ print $2 }')
+          for sym in AMediaCodec_createDecoderByType AMediaExtractor_new; do
+            if printf '%s\n' "$undefined_syms" | grep -qx "$sym"; then echo "ok    video path links $sym"
+            else echo "FAIL: video path not compiled in ($sym not referenced)"; fail=1; fi
+          done
           if printf '%s\n' "$defined" | grep -qx labelle_bgfx_frames_presented; then
             echo "FAIL: bgfx still exports labelle_bgfx_frames_presented"; fail=1
           fi
