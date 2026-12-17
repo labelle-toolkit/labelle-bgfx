@@ -191,7 +191,7 @@ jobs:
       # assembler >= 0.144.0: platform provider contract v1 (forwarding the
       # provider's NDK options, injecting `platform_provider`), labelle-bgfx#303.
       LABELLE_CLI_TAG: v5.3.2
-      LABELLE_ASSEMBLER_TAG: v0.144.0
+      LABELLE_ASSEMBLER_TAG: v0.145.0
     steps:
       - name: Checkout labelle-bgfx
         uses: actions/checkout@v4
