@@ -74,7 +74,8 @@ pub fn matrixFor(comptime Decoder: type, decoder: *const Decoder, height: u32) M
 fn toMatrix(m: anytype) Matrix {
     if (@TypeOf(m) == Matrix) return m;
     var out: Matrix = undefined;
-    inline for (std.meta.fields(Matrix)) |f| @field(out, f.name) = @field(m, f.name);
+    // `std.meta.fields` is a @compileError on Zig 0.17.1 (labelle-bgfx#315).
+    inline for (@typeInfo(Matrix).@"struct".field_names) |name| @field(out, name) = @field(m, name);
     return out;
 }
 
