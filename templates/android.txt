@@ -38,6 +38,10 @@ comptime {
     }) |name| {
         if (!@hasDecl(android_app, name)) @compileError("labelle-bgfx: the platform provider's `runtime.active` has no `" ++ name ++ "`. Pin labelle-android >= 0.11.0.");
     }
+    // `android_main`'s parameter type.
+    const runtime = @import("platform_provider").runtime;
+    if (!@hasDecl(runtime, "app") or !@hasDecl(runtime.app, "android_app"))
+        @compileError("labelle-bgfx: the platform provider has no `runtime.app.android_app` (the glue's `struct android_app`). Pin labelle-android >= 0.11.0.");
 }
 
 // Route zig `std.log` to Android logcat (tag "labelle"). Without a `logFn`,
