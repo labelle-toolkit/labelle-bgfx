@@ -86,10 +86,18 @@ const AppGate = Gated(device_backend);
 /// back. Here `ensureStarted` only records the callback while paused, and
 /// `resumeApp` is the one way back.
 ///
+/// The pause is recorded even when no audio was requested yet: Home during
+/// a loading screen pauses before the scene's first audio call, and the
+/// first `load*`/`play*` that then runs in the background must not open the
+/// device either. It only records the callback, and the resume starts it.
+///
 /// One spinlock (Zig 0.17 has no `std.Thread.Mutex`) serialises the
 /// `Inner` calls, so `stop()` from the app thread never interleaves with an
-/// `ensureStarted` from a worker. `stop()` joins the device thread, so a
-/// worker may spin for that long; it only happens on a pause or at shutdown.
+/// `ensureStarted` from a worker. The lock is held across `Inner.stop()`
+/// (which joins the device thread) and `Inner.ensureStarted()` (which, on
+/// AAudio, opens and starts a stream: an IPC call to the audio server), so
+/// a waiter can wait that long. It spins briefly and then yields the CPU
+/// instead of burning a core.
 fn Gated(comptime Inner: type) type {
     return struct {
         pub const sample_format = labelle_audio.device_sink.sampleFormatOf(Inner);
@@ -97,14 +105,26 @@ fn Gated(comptime Inner: type) type {
 
         var lock: std.atomic.Value(bool) = .init(false);
         var paused: bool = false;
-        /// The callback of the first `ensureStarted`, i.e. "the app asked for
-        /// a device". A pause before that has nothing to stop, and a resume
-        /// has nothing to start.
+        /// The callback of the last `ensureStarted`, i.e. "the app asked for
+        /// a device". Without one a pause has nothing to stop and a resume
+        /// nothing to start. `stop()` clears it, so a pause/resume after
+        /// shutdown does not reopen the device.
         var callback: ?Callback = null;
+
+        /// Spins before a waiter starts yielding its time slice.
+        const spins_before_yield = 64;
 
         fn acquire() void {
             while (lock.swap(true, .acquire)) {
-                while (lock.load(.monotonic)) std.atomic.spinLoopHint();
+                var spins: u32 = 0;
+                while (lock.load(.monotonic)) {
+                    if (spins < spins_before_yield) {
+                        spins += 1;
+                        std.atomic.spinLoopHint();
+                    } else {
+                        std.Thread.yield() catch {};
+                    }
+                }
             }
         }
         fn release() void {
@@ -121,6 +141,7 @@ fn Gated(comptime Inner: type) type {
         pub fn stop() void {
             acquire();
             defer release();
+            callback = null;
             Inner.stop();
         }
 
@@ -128,26 +149,31 @@ fn Gated(comptime Inner: type) type {
             return Inner.framesMixed();
         }
 
-        /// Stop the device for the background. Returns whether this call
-        /// paused it: false if already paused or never requested.
+        /// Enter the background: from now on nothing starts the device until
+        /// `resumeApp`. Returns whether this call stopped a device: false if
+        /// already paused, or if no audio was requested yet (the pause is
+        /// still recorded).
         pub fn pauseApp() bool {
             acquire();
             defer release();
-            if (paused or callback == null) return false;
+            if (paused) return false;
             paused = true;
+            if (callback == null) return false;
             // Idempotent, so a stream that is still opening (or whose open
             // failed and is being retried) is stopped too.
             Inner.stop();
             return true;
         }
 
-        /// Restart the device `pauseApp` stopped. Returns whether it did.
+        /// Leave the background. Starts the device if audio was requested,
+        /// before or during the pause; returns whether it did.
         pub fn resumeApp() bool {
             acquire();
             defer release();
             if (!paused) return false;
             paused = false;
-            if (callback) |cb| Inner.ensureStarted(cb);
+            const cb = callback orelse return false;
+            Inner.ensureStarted(cb);
             return true;
         }
 
@@ -866,4 +892,34 @@ test "Gated: repeated pauses and resumes pair up" {
     try std.testing.expect(G.resumeApp());
     try std.testing.expect(!G.resumeApp());
     try std.testing.expectEqual(@as(u32, 2), FakeSink.started);
+}
+
+test "Gated: a pause before any audio holds; a request in the background waits for the resume" {
+    // Home during a loading screen: the pause arrives before the scene's
+    // first audio call, and loading then finishes in the background.
+    const G = Gated(FakeSink);
+    G.reset();
+    FakeSink.reset();
+
+    try std.testing.expect(!G.pauseApp()); // nothing to stop yet
+    G.ensureStarted(&fakeMix); // first load*/play* while in the background
+    try std.testing.expect(!FakeSink.running);
+    try std.testing.expectEqual(@as(u32, 0), FakeSink.started);
+
+    try std.testing.expect(G.resumeApp());
+    try std.testing.expect(FakeSink.running);
+    try std.testing.expectEqual(@as(u32, 1), FakeSink.started);
+}
+
+test "Gated: after stop() (shutdown), a pause/resume does not reopen the device" {
+    const G = Gated(FakeSink);
+    G.reset();
+    FakeSink.reset();
+
+    G.ensureStarted(&fakeMix);
+    G.stop();
+    try std.testing.expect(!G.pauseApp());
+    try std.testing.expect(!G.resumeApp());
+    try std.testing.expect(!FakeSink.running);
+    try std.testing.expectEqual(@as(u32, 1), FakeSink.started);
 }
