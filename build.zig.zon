@@ -81,16 +81,15 @@
         // `android` platform provider (labelle-android >= 0.11.0) supplies the
         // NDK options and the `platform_provider` module, so desktop and wasm
         // builds fetch no Android package.
-        // labelle-core (#310 Stage 4 + #386 Phase 3). The bgfx Android backend
-        // adapter (`src/android.zig`) imports core for the `AndroidBackendContext`
-        // type it hands to `registerAndroidBackend`; `src/window.zig` and
-        // `src/input.zig` additionally import it to PROVE contract conformance at
-        // comptime (`core.assertWindow` / `core.assertInput`). Those asserts are
+        // labelle-core (#386 Phase 3). `src/window.zig` and `src/input.zig`
+        // import it to PROVE contract conformance at comptime
+        // (`core.assertWindow` / `core.assertInput`). Those asserts are
         // comptime-only (no core types cross the engine seam), so they need no
-        // codegen unification. The generated build still `overrideImport`s the
-        // app's unified core onto the bgfx `input` module on Android so the
-        // registered vtable's type matches the engine's; this pin resolves the
-        // standalone compile-check. v1.21.0 carries the canonical window contract
+        // codegen unification. On Android the input module also registers a
+        // touch/text listener in `core.android` (#303), so the generated build
+        // `overrideImport`s the app's unified core onto the bgfx `input` module
+        // there, and the listener lands in the game's own `core.android` state;
+        // this pin resolves the standalone compile-check. v1.21.0 carries the canonical window contract
         // (`window_contract.zig` - width/height/frameDuration/requestQuit), the
         // unification target for the beginDrawing->beginFrame / getScreenWidth->
         // width / windowShouldClose->shouldQuit renames in this backend.

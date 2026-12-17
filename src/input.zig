@@ -1057,24 +1057,15 @@ pub fn applyAndroidTypedText(entries: []const i32) void {
     }
 }
 
-/// bgfx Android backend adapter for labelle-core's backend-agnostic JNI seam
-/// (labelle-core#310, Stage 4). Exposes `backendContext()`, which the generated
-/// bgfx-Android `main.zig` registers with core
-/// (`engine.core.registerAndroidBackend(...)`) so the
-/// engine's immersive mode can reach the running ANativeActivity / InputManager
-/// without core/engine linking any backend symbol directly. See `android.zig`.
-//
-// Android-only: the adapter binds labelle-android's runtime export
-// `labelle_platform_get_native_activity`, which only an Android game links.
-// Gate the re-export so `android.zig` is only analyzed on Android; on other
-// targets it resolves to an empty namespace and is never compiled.
-pub const android = if (is_android)
-    @import("android.zig")
-else
-    struct {};
+// No `android` namespace since 0.58.0: its only member, `backendContext()`,
+// built the `core.AndroidBackendContext` that labelle-core 4.0.0 deletes
+// (labelle-core#90). labelle-android's runtime registers the activity
+// provider with `core.android` itself (labelle-bgfx#303), and the generated
+// code from labelle-assembler 0.145.0 calls `backendContext()` only when it
+// exists.
 
 /// The touch / text `core.android` listener (labelle-bgfx#303), registered by
-/// the generated bgfx-Android `android_main`. Android-only, like `android`.
+/// the generated bgfx-Android `android_main`. Android-only.
 pub const android_events = if (is_android)
     @import("android_events.zig")
 else

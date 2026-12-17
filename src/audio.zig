@@ -400,9 +400,8 @@ fn webFinish(load: *MusicAssetLoad) void {
     load.result.store(loadMusicFromPcm(samples, 2, 48000), .release);
 }
 
-// labelle-android's runtime export of the running NativeActivity (the same
-// symbol `src/android.zig` adapts). Only referenced on Android, so never
-// linked elsewhere (labelle-bgfx#303).
+// labelle-android's runtime export of the running NativeActivity. Only
+// referenced on Android, so never linked elsewhere (labelle-bgfx#303).
 extern fn labelle_platform_get_native_activity() ?*anyopaque;
 
 fn loadMusicAssetAndroid(name: []const u8) u32 {

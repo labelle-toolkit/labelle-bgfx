@@ -79,11 +79,11 @@ fn androidLogFn(
     _ = __android_log_write(prio, "labelle", text);
 }
 
-// The assembler-emitted backend register in `android_main` (before `run`) hands
-// core the running ANativeActivity through bgfx's `backend_input.android`
-// adapter, for the engine's immersive mode. The runtime also installs it as
-// the `core.android` activity provider once `run` starts. Gamepads come from
-// the labelle-gamepad plugin, through `core.android`.
+// The running ANativeActivity reaches core through `core.android`: the runtime
+// installs itself as the activity provider once `run` starts, and the engine's
+// immersive mode reads it from there. bgfx registers no backend context with
+// core (labelle-core 4.0.0 has none). Gamepads come from the labelle-gamepad
+// plugin, through `core.android`.
 
 {{module_vars}}var g: AssembledGame = undefined;
 {{hooks_init_block}}

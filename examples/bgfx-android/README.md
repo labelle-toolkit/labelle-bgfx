@@ -72,10 +72,9 @@ packaging (`aapt2`, `zipalign`, `apksigner`, the generated
 
 ## Notes
 
-- The bgfx shell exports the running activity (`labelle_bgfx_get_native_activity`);
-  `src/android.zig` hands it to labelle-core's Android backend seam, which the
-  engine/core Android paths go through. Gamepads come from the labelle-gamepad
-  plugin.
+- labelle-android's runtime registers the running activity with
+  `core.android` (`setNativeActivityProvider`), which the engine/core Android
+  paths go through. Gamepads come from the labelle-gamepad plugin.
 - Run with the device **awake and unlocked** — a dozing screen never creates
   the foreground surface, so `INIT_WINDOW`/bgfx-init never fires: the activity
   gets `Resume` → `Pause` → `Stop` within ~150 ms and then just sits there, alive

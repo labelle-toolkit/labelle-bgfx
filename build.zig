@@ -383,8 +383,9 @@ pub fn build(b: *std.Build) void {
     // Both asserts are comptime-only — no core type crosses the engine seam
     // through these modules on desktop — so the backend's own pin resolves them
     // standalone and the generated build needs no extra unification beyond the
-    // existing Android `input` override (which exists for `AndroidBackendContext`,
-    // a real type-crossing case). The single `core_mod` is shared by `input_mod`
+    // existing Android `input` override (which exists because `input.zig`
+    // registers its touch/text listener in `core.android`'s state, which must be
+    // the game's own core instance). The single `core_mod` is shared by `input_mod`
     // and `window_mod` so they reference one module instance.
     const core_dep = b.dependency("labelle_core", .{ .target = target, .optimize = optimize });
     const core_mod = if (b.option([]const u8, "core-source", "Path to labelle-core src/root.zig for unreleased contract integration")) |path|
@@ -423,13 +424,12 @@ pub fn build(b: *std.Build) void {
     };
 
     if (is_android) {
-        // The Android seam adapter (`src/android.zig`, surfaced as
-        // `input.android`) also uses labelle-core for the `AndroidBackendContext`
-        // type the generated bgfx-Android main registers with core. That import
-        // is wired unconditionally above (shared `core_mod`); the generated build
+        // The touch/text listener (`src/android_events.zig`, surfaced as
+        // `input.android_events`) registers in `core.android`. That import is
+        // wired unconditionally above (shared `core_mod`); the generated build
         // unifies the app's core onto it (guarded overrideImport in the build_zig
-        // `backend_bgfx_android` section) so the registered vtable's type matches
-        // the engine's `engine.core.AndroidBackendContext`.
+        // `backend_bgfx_android` section) so the listener lands in the same
+        // `core.android` state the engine and the runtime use.
         input_mod.link_libc = true;
         // NDK sysroot for the JNI glue's jni.h / android/*.h. Reuse the same
         // sysroot wiring bgfx/bx/bimg use; safe because `ndk` is non-null on
