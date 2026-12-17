@@ -77,16 +77,6 @@
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
             .hash = "zglfw-0.10.0-dev-zgVDNKO8IQAbkQrglgCNknVxpoBaT_vIk3j6UQw4m2es",
         },
-        // Shared Android gamepad source (#310 Stage 4), the
-        // labelle-android-gamepad package: the per-device STATE machine
-        // (`android_gamepad_state.zig`, #250) as the `android_gamepad` module,
-        // plus the InputManager JNI DETECTION glue (`android_gamepad_jni.c`,
-        // #248) reached via `dep.path(...)` and compiled into `input` on
-        // Android. Off Android nothing here is referenced.
-        .labelle_android_gamepad = .{
-            .url = "https://github.com/labelle-toolkit/labelle-android-gamepad/archive/refs/tags/v0.2.0.tar.gz",
-            .hash = "labelle_android_gamepad-0.2.0-aniuyh4GAQCa7cfRWC2BvqGBhpv43HJkyhsotfC_AHO4",
-        },
         // Shared Android platform services (labelle-bgfx#149 phase 1): the
         // launch-intent extras → env mapping, the `android:debuggable` query,
         // the stuck-window relayout (JNI C compiled INSIDE the package — it
@@ -116,17 +106,6 @@
         .labelle_android = .{
             .url = "https://github.com/labelle-toolkit/labelle-android/archive/refs/tags/v0.8.0.tar.gz",
             .hash = "labelle_android-0.8.0-sErgQhi0EgDd7eKgtY4JtslNMp-_GcSAp8mb9z_l2lJL",
-        },
-        // Shared windowless-SDL desktop gamepad source (core#28): the
-        // labelle-sdl-gamepad package, URL-pinned here at the same version
-        // labelle-wgpu pins. On desktop targets, bgfx's `input` routes the gamepad
-        // getters through this SDL HIDAPI source (so Switch-mode pads read)
-        // instead of GLFW. The assembler stages it under .labelle/deps/ only
-        // when `.gamepad = .auto`; off Android/desktop-disabled nothing here is
-        // referenced.
-        .labelle_sdl_gamepad = .{
-            .url = "https://github.com/labelle-toolkit/labelle-sdl-gamepad/archive/refs/tags/v0.2.0.tar.gz",
-            .hash = "labelle_sdl_gamepad-0.2.0-zOpuDYGyAABiBcOXYIlpLD4UO4zBZN7tokRxKKzziwgG",
         },
         // labelle-core (#310 Stage 4 + #386 Phase 3). The bgfx Android backend
         // adapter (`src/android.zig`) imports core for the `AndroidBackendContext`
@@ -203,10 +182,6 @@
         "backend.hook.zig",
         // Imported by build.zig: which emsdk a wasm build uses (#159).
         "emsdk_source.zig",
-        // Imported by build.zig: SDL2 link + missing-SDL2 message (cli#471 S2).
-        "sdl2_link.zig",
-        // Imported by build.zig: when LABELLE_SDL2_LIB is honoured.
-        "sdl2_env.zig",
         "build_fragments",
         "templates",
         // Build inputs:

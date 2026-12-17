@@ -30,7 +30,7 @@ const input = @import("input");
 // Shared Android services (labelle-bgfx#149): intent extras → env, the
 // `android:debuggable` query and the #127 window relayout. Named module.
 const labelle_android = @import("labelle_android");
-// The `AInputEvent` handler (touch + gamepad) lives in its own file.
+// The `AInputEvent` handler (touch + text) lives in its own file.
 const android_input_event = @import("android_input_event.zig");
 const onInputEvent = android_input_event.onInputEvent;
 // `root` is the compilation's root module — the generated game's
@@ -476,8 +476,8 @@ fn recoverDegenerateWindow(activity: *ANativeActivity) void {
 
 // ── ANativeActivity accessor (#310 Stage 4) ─────────────────────────
 // Core's Android JNI seam (`AndroidBackendContext`, labelle-core#310) needs
-// the running `ANativeActivity*` to reach immersive mode + the InputManager
-// gamepad enumeration. The bgfx shell owns that pointer — the native_app_glue
+// the running `ANativeActivity*` to reach immersive mode (and a plugin, such
+// as labelle-gamepad, through `core.android`). The bgfx shell owns that pointer — the native_app_glue
 // hands it over as `app.activity`. We stash it from `run` and surface it two
 // ways:
 //   * `getNativeActivity()` — Zig accessor (compile-check / direct callers).

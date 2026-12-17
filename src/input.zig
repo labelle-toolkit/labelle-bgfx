@@ -16,7 +16,8 @@ const android_text_keys = @import("android_text_keys.zig");
 
 // Prove this module satisfies labelle-core's input contract — formerly only a
 // duck-typed claim in the doc comment above. The required core is small
-// (`isKeyDown` + `isKeyPressed`); the rest of the surface (mouse/touch/gamepad)
+// (`isKeyDown` + `isKeyPressed`); the rest of the surface (mouse/touch/gamepad,
+// which the labelle-gamepad plugin provides)
 // degrades gracefully via the contract's `@hasDecl` fallbacks. Fails the build
 // with a named-decl list if a required method is missing or misnamed.
 comptime {
@@ -36,7 +37,7 @@ const is_android = builtin.target.os.tag == .linux and
 /// wasm/WebGL (emscripten) target (bgfx-wasm epic #8). Like Android, zglfw is not
 /// in the build graph, so `glfw` resolves to an empty namespace and every zglfw
 /// reference below is comptime-gated on `no_glfw`. Input is minimal for the wasm
-/// example (no keyboard/mouse/gamepad wiring yet); the getters return the empty
+/// example (no keyboard/mouse wiring yet); the getters return the empty
 /// state, matching the pre-input Android path.
 const is_wasm = builtin.target.cpu.arch.isWasm();
 
@@ -161,79 +162,6 @@ var wasm_key_released_accum: [MAX_KEYS]bool = @splat(false);
 // (`web_touch.zig`, host-tested), fed by the HTML5 touch callbacks below.
 var web_touch_state: web_touch.State = .{};
 
-// ── Android analog gamepad state (#310 Stage 4 / #250) ──────────────
-//
-// The shared `android_gamepad` module (labelle-android-gamepad) owns the
-// per-device button/axis state: the Android-keycode →
-// canonical `GamepadButton`/`GamepadAxis` mapping, the device-name axis-routing
-// quirk table, and the mutex-guarded device table. The bgfx NativeActivity
-// shell (`android_app.zig`) feeds it raw `AInputEvent` key/motion data; the
-// engine's `(gamepad_id, button/axis)` queries below resolve against it, keyed
-// by Android device id (the same id the #248 detection registry emits as its
-// hotplug `.slot`). All `agp` references are gated behind `is_android`, so off
-// Android the gamepad getters fall back to the GLFW desktop path.
-//
-// The module is imported on every target (its Android-only `extern`/`@export`
-// symbols are gated internally), but its state is only read on Android.
-const agp = @import("android_gamepad");
-
-// ── Link guarantee for the JNI translation unit (Android) ───────────
-//
-// `build.zig` compiles the shared `android_gamepad_jni.c` into THIS module on
-// Android — unconditionally, because the backend cannot know whether the game
-// above it will ever ask for a gamepad. That C file references four symbols it
-// does not define:
-//
-//   labelle_android_on_device_added / _removed        (labelle-core,
-//                                                      gamepad_source/android.zig)
-//   labelle_android_gamepad_state_added / _removed    (the shared
-//                                                      `android_gamepad` module)
-//
-// Both providers emit those symbols from a `comptime @export` block, and Zig
-// only analyzes — and therefore only EMITS — a file something REFERENCES. The
-// references used to live in `android.zig`, which is reached only through
-// `pub const android` at the bottom of this file: a decl that is itself only
-// analyzed when a consumer touches `input.android`. The generated engine main
-// does — but only along the paths that actually reach `input.android`, and any
-// game that never asks for a gamepad does NOT. The C reference then stays while
-// the referents vanish, and the resulting `libgame.so` carries UNDEFINED
-// symbols.
-//
-// A shared-library link ACCEPTS undefined symbols, so nothing fails at build
-// time — it fails at `dlopen`, on a device, as an `UnsatisfiedLinkError` before
-// the first frame. CI cannot see it.
-//
-// So the guarantee belongs to whoever links the referencing C, which is this
-// module. This is the repo's marker-decl/comptime-probe pattern rather than a
-// weak extern (weak externs are dead in this toolkit): a file-scope `comptime`
-// block is analyzed whenever this module is, which on Android is always — the
-// JNI TU is in this module's own compilation. Referencing the two provider
-// files here therefore pins their exports into every Android link, gamepad game
-// or not.
-//
-// `android.zig` keeps its own equivalent block: it is correct there too, and it
-// documents the requirement at the seam that motivates it. This one is the
-// unconditional backstop.
-comptime {
-    if (is_android) {
-        // Forces `labelle-core`'s `gamepad_source/android.zig` to be analyzed,
-        // emitting `labelle_android_on_device_added` / `_removed`.
-        _ = core.gamepad_source.platform;
-        // Forces the shared state module's `comptime @export` block, emitting
-        // `labelle_android_gamepad_state_added` / `_removed`.
-        _ = agp;
-    }
-}
-
-// Desktop gamepad source toggle (core#28 slice 5), forwarded from the backend
-// build.zig. When true (default, `.gamepad = .auto`) the shared windowless-SDL
-// desktop gamepad source is wired in and the DESKTOP gamepad getters below route
-// to it: SDL's HIDAPI drivers decode controllers (Switch-mode Nintendo Pro
-// Controller / 8BitDo raw-HID) that GLFW — the toolkit bgfx uses for windowing —
-// cannot. When false (`.gamepad = .none` opt-out) the `sdl_gamepad` module is
-// NOT in the build graph, so we must not `@import` it, and the desktop getters
-// fall back to the GLFW path (#315). labelle-wgpu's input.zig gates the same way.
-const gamepad_enabled = @import("build_options").gamepad_enabled;
 // When true, the imgui bridge artifact is linked into the final game exe and
 // its `imgui_bridge_mouse_*` externs are defined, so `newFrame` forwards the
 // per-frame mouse/touch state to Dear ImGui (see `forwardGuiInput`). OFF by
@@ -267,36 +195,6 @@ const imgui = if (gui_enabled) struct {
     // on-screen keyboard then (`wantsTextInput`).
     extern fn imgui_bridge_wants_text_input() bool;
 } else struct {};
-// Opt-in for HIDAPI raw-HID decode in the shared SDL gamepad source; OFF by
-// default (HIDAPI's per-connect init stalls the render thread for seconds on
-// some platforms). Pushed into the source before its lazy SDL init.
-const gamepad_hidapi = @import("build_options").gamepad_hidapi;
-
-// Desktop predicate matching `targetIsDesktop` in build.zig — the build wires
-// the `sdl_gamepad` module ONLY when (gamepad_enabled AND desktop AND
-// !android), so the `@import` must be gated identically; importing it on a
-// target where it isn't in the graph is a compile error. The `@import` lives
-// inside the taken comptime branch so it is NOT evaluated when the module is
-// absent (opt-out / Android / wasm).
-const target_is_desktop = blk: {
-    const t = builtin.target;
-    if (t.abi == .android or t.abi == .androideabi) break :blk false;
-    if (t.cpu.arch.isWasm()) break :blk false;
-    break :blk switch (t.os.tag) {
-        .macos, .windows, .linux => true,
-        else => false,
-    };
-};
-
-const sdl_gp = if (gamepad_enabled and target_is_desktop) @import("sdl_gamepad") else struct {
-    pub const is_desktop = false;
-};
-
-/// Desktop (non-Android) with the SDL source wired: gamepad state/hotplug comes
-/// from the shared SDL source instead of GLFW. Resolved at comptime so the
-/// unused branch (and its SDL or GLFW gamepad refs) is eliminated per target.
-/// False whenever opted out, on Android, or off desktop.
-const use_sdl_gamepad = gamepad_enabled and sdl_gp.is_desktop;
 
 const MAX_KEYS = 512;
 const MAX_MOUSE_BUTTONS = 8;
@@ -809,12 +707,6 @@ pub fn newFrame() void {
         // Forward the touch pointer to Dear ImGui as mouse pos + button 0.
         // No-op (comptime-eliminated) unless the imgui bridge is linked.
         forwardGuiInput(gui_pos.x, gui_pos.y);
-
-        // Snapshot gamepad button state at the frame boundary so the next
-        // frame's `isGamepadButtonPressed` can derive the rising edge (#310
-        // Stage 4). The shell feeds live key/motion state into `agp`
-        // asynchronously between frames via the `applyGamepad*` entry points.
-        agp.newFrame();
         return;
     }
 
@@ -901,19 +793,6 @@ pub fn newFrame() void {
         }
     }
 
-    // Snapshot gamepad button edges for this frame's `isGamepadButtonPressed`.
-    // When the SDL desktop source is wired (`.gamepad = .auto`), pump it once
-    // per frame: `update()` lazily inits SDL, drains hotplug, and refreshes the
-    // button snapshot used for the SDL Source's own rising-edge detection — so
-    // the GLFW snapshot is skipped (its getters aren't consulted). On
-    // `.gamepad = .none` the SDL module is absent and we keep the GLFW snapshot.
-    if (comptime use_sdl_gamepad) {
-        sdl_gp.hidapi_enabled = gamepad_hidapi;
-        sdl_gp.Source.update();
-    } else {
-        snapshotGamepads();
-    }
-
     // Forward the GLFW mouse (cursor pos already in framebuffer pixels above,
     // this frame's button events then the live level, wheel accumulated by the
     // scroll callback) to Dear ImGui. No-op (comptime-eliminated) unless the
@@ -929,7 +808,7 @@ pub fn newFrame() void {
 // bridge isn't linked (`gui_enabled == false`) — the `imgui` namespace is
 // empty there and this function body collapses to nothing.
 //
-// Called from `newFrame` AFTER `mouse_x`/`mouse_y` and the gamepad snapshot
+// Called from `newFrame` AFTER `mouse_x`/`mouse_y`
 // are settled, on BOTH paths:
 //   - Desktop (GLFW): cursor pos is already scaled to framebuffer pixels;
 //     the frame's button events are replayed in order, then the down-state
@@ -1142,28 +1021,6 @@ pub fn clearTouch() void {
     android_touch_count = 0;
 }
 
-// ── Android gamepad feed (called by the NativeActivity glue) ────────
-//
-// The bgfx shell (`android_app.zig`) routes gamepad `AInputEvent`s here:
-// key events (BUTTON_*/DPAD_*) via `applyGamepadKey`, and joystick/gamepad
-// motion events (analog axes + hat) via `applyGamepadMotion`. Both forward
-// into the shared `android_gamepad` state module (mapping + quirk + per-device
-// table). The per-frame edge snapshot happens in `newFrame` (`agp.newFrame`).
-// Off Android these are inert (the shell only calls them on Android) but kept
-// un-gated so the symbol is always present for the shell to reference — `agp`'s
-// apply* functions are pure-Zig no-op-safe on the host.
-
-/// Number of forwarded analog axes the shell fills before calling
-/// `applyGamepadMotion`. Re-exported from the shared state module so the shell
-/// sizes its axis buffer correctly (indices are `agp.FA_*`).
-pub const GAMEPAD_AXIS_COUNT = agp.FORWARDED_AXIS_COUNT;
-
-/// Feed a gamepad KEY event (down/up) keyed by Android device id. `keycode`
-/// is the raw `AKEYCODE_*` from `AKeyEvent_getKeyCode`.
-pub fn applyGamepadKey(device_id: i32, keycode: i32, down: bool) void {
-    agp.applyKey(device_id, keycode, down);
-}
-
 /// True while an imgui text field has focus, so the Android shell shows the
 /// on-screen keyboard. Always false without the imgui bridge.
 pub fn wantsTextInput() bool {
@@ -1171,7 +1028,7 @@ pub fn wantsTextInput() bool {
     return imgui.imgui_bridge_wants_text_input();
 }
 
-/// Feed a (non-gamepad) Android KEY event to the focused imgui text field:
+/// Feed an Android KEY event (not a controller's) to the focused imgui text field:
 /// the key for Backspace/Enter/arrows, and on a press the character it
 /// types (`android_text_keys`, `meta` is `AKeyEvent_getMetaState`). True
 /// when the event was the text field's; false while no field has focus or
@@ -1200,139 +1057,10 @@ pub fn applyAndroidTypedText(entries: []const i32) void {
     }
 }
 
-/// Feed a gamepad MOTION (analog axis snapshot) keyed by Android device id.
-/// `axes` is indexed by `agp.FA_*` (X, Y, Z, RZ, RX, RY, LTRIGGER, RTRIGGER,
-/// GAS, BRAKE, HAT_X, HAT_Y).
-pub fn applyGamepadMotion(device_id: i32, axes: [agp.FORWARDED_AXIS_COUNT]f32) void {
-    agp.applyMotion(device_id, axes);
-}
-
-// ── Gamepad ───────────────────────────────────────────────
-//
-// DESKTOP (GLFW): a controller is readable as a "gamepad" only when its GUID
-// has an SDL gamecontroller mapping (`glfw.getGamepadState`). We translate the
-// engine's canonical numbering — buttons [0,17], axes [0,5]
-// (LX, LY, RX, RY, LT, RT), matching `android_gamepad` + the sdl
-// backends — to GLFW's standard layout. The two "trigger-as-button" canonical
-// codes (LEFT/RIGHT_TRIGGER_2) are derived from the analog trigger axes.
-//
-// NOTE: a controller GLFW can't map (e.g. a Switch-mode Nintendo Pro
-// Controller — only SDL's HIDAPI decodes those) reports *present*
-// (`joystickPresent`) but yields no gamepad state, so its buttons/axes read as
-// released/0. Use an X-input/Xbox pad, or the SDL backend, for those. On macOS,
-// reading input also needs Input Monitoring permission for the host binary.
-const MAX_GAMEPADS = 16; // GLFW joystick slots 0..15
-const CANON_BUTTON_COUNT = 18; // canonical GamepadButton range [0,17]
-// GLFW analog triggers rest at -1 and reach +1 fully pressed; treat past the
-// midpoint as "down" for the digital LEFT/RIGHT_TRIGGER_2 buttons.
-const TRIGGER_BUTTON_THRESHOLD: f32 = 0.0;
-
-// Rising-edge bookkeeping for `isGamepadButtonPressed`, snapshotted in
-// `newFrame` (mirrors the keyboard/mouse `*_pressed` pattern). Desktop-only;
-// the Android path uses `agp`'s own edge state.
-var gp_prev_down: [MAX_GAMEPADS][CANON_BUTTON_COUNT]bool =
-    @splat(@splat(false));
-var gp_pressed: [MAX_GAMEPADS][CANON_BUTTON_COUNT]bool =
-    @splat(@splat(false));
-
-/// Canonical button → GLFW gamepad button, or null when the canonical code is
-/// an analog-trigger button (10/12, derived from the axes) or has no GLFW
-/// equivalent (0 = UNKNOWN).
-fn canonToGlfwButton(button: u32) ?glfw.Gamepad.Button {
-    return switch (button) {
-        1 => .dpad_up,
-        2 => .dpad_right,
-        3 => .dpad_down,
-        4 => .dpad_left,
-        5 => .y, // RIGHT_FACE_UP
-        6 => .b, // RIGHT_FACE_RIGHT
-        7 => .a, // RIGHT_FACE_DOWN
-        8 => .x, // RIGHT_FACE_LEFT
-        9 => .left_bumper, // LEFT_TRIGGER_1
-        11 => .right_bumper, // RIGHT_TRIGGER_1
-        13 => .back, // MIDDLE_LEFT
-        14 => .guide, // MIDDLE
-        15 => .start, // MIDDLE_RIGHT
-        16 => .left_thumb,
-        17 => .right_thumb,
-        else => null,
-    };
-}
-
-/// Resolve a canonical button against an already-fetched GLFW gamepad state.
-fn glfwButtonDown(state: glfw.Gamepad.State, button: u32) bool {
-    if (button == 10) return state.axes[@backingInt(glfw.Gamepad.Axis.left_trigger)] > TRIGGER_BUTTON_THRESHOLD;
-    if (button == 12) return state.axes[@backingInt(glfw.Gamepad.Axis.right_trigger)] > TRIGGER_BUTTON_THRESHOLD;
-    const gb = canonToGlfwButton(button) orelse return false;
-    return state.buttons[@backingInt(gb)] == .press;
-}
-
-/// Desktop: snapshot per-gamepad button edges for `isGamepadButtonPressed`.
-/// One `getGamepadState` per slot per frame; derives all canonical buttons
-/// from that single state. Called from `newFrame` after `glfw.pollEvents`.
-fn snapshotGamepads() void {
-    var g: u32 = 0;
-    while (g < MAX_GAMEPADS) : (g += 1) {
-        const state = glfw.getGamepadState(@fromBackingInt(@intCast(g))) catch {
-            // Not a mapped gamepad (or disconnected): clear edges + prev.
-            gp_pressed[g] = @splat(false);
-            gp_prev_down[g] = @splat(false);
-            continue;
-        };
-        var b: u32 = 0;
-        while (b < CANON_BUTTON_COUNT) : (b += 1) {
-            const now = glfwButtonDown(state, b);
-            gp_pressed[g][b] = now and !gp_prev_down[g][b];
-            gp_prev_down[g][b] = now;
-        }
-    }
-}
-
-pub fn isGamepadAvailable(gamepad: u32) bool {
-    // Android (#310 Stage 4): resolve against the shared per-device state,
-    // keyed by Android device id. Connection is established by the JNI
-    // detection glue (InputManager enumeration) + first input event.
-    if (comptime is_android) return agp.connected(gamepad);
-    if (comptime is_wasm) return false; // no html5 gamepad feed yet
-    // Desktop with the SDL source wired (`.gamepad = .auto`): route through
-    // SDL's HIDAPI drivers (Switch/8BitDo raw-HID GLFW can't decode). The
-    // Source emits the same canonical numbering as the GLFW path.
-    if (comptime use_sdl_gamepad) return sdl_gp.Source.isAvailable(gamepad);
-    return glfw.joystickPresent(@fromBackingInt(@intCast(gamepad)));
-}
-
-pub fn isGamepadButtonDown(gamepad: u32, button: u32) bool {
-    if (comptime is_android) return agp.buttonDown(gamepad, button);
-    if (comptime is_wasm) return false; // no html5 gamepad feed yet
-    if (comptime use_sdl_gamepad) return sdl_gp.Source.isButtonDown(gamepad, button);
-    if (gamepad >= MAX_GAMEPADS or button >= CANON_BUTTON_COUNT) return false;
-    const state = glfw.getGamepadState(@fromBackingInt(@intCast(gamepad))) catch return false;
-    return glfwButtonDown(state, button);
-}
-
-pub fn isGamepadButtonPressed(gamepad: u32, button: u32) bool {
-    if (comptime is_android) return agp.buttonPressed(gamepad, button);
-    if (comptime is_wasm) return false; // no html5 gamepad feed yet
-    if (comptime use_sdl_gamepad) return sdl_gp.Source.isButtonPressed(gamepad, button);
-    // Rising edge computed in `newFrame` from the GLFW state snapshot.
-    if (gamepad >= MAX_GAMEPADS or button >= CANON_BUTTON_COUNT) return false;
-    return gp_pressed[gamepad][button];
-}
-
-pub fn getGamepadAxisValue(gamepad: u32, axis: u32) f32 {
-    if (comptime is_android) return agp.axisValue(gamepad, axis);
-    if (comptime is_wasm) return 0; // no html5 gamepad feed yet
-    if (comptime use_sdl_gamepad) return sdl_gp.Source.axisValue(gamepad, axis);
-    // Canonical axes 0..5 == GLFW axes 0..5 (LX, LY, RX, RY, LT, RT).
-    if (gamepad >= MAX_GAMEPADS or axis >= glfw.Gamepad.Axis.count) return 0;
-    const state = glfw.getGamepadState(@fromBackingInt(@intCast(gamepad))) catch return 0;
-    return state.axes[axis];
-}
-
 /// bgfx Android backend adapter for labelle-core's backend-agnostic JNI seam
 /// (labelle-core#310, Stage 4). Exposes `backendContext()`, which the generated
 /// bgfx-Android `main.zig` registers with core
-/// (`engine.core.registerAndroidBackend(...)`) so core's gamepad source and the
+/// (`engine.core.registerAndroidBackend(...)`) so the
 /// engine's immersive mode can reach the running ANativeActivity / InputManager
 /// without core/engine linking any backend symbol directly. See `android.zig`.
 //

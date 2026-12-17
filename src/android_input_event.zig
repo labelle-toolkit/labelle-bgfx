@@ -28,30 +28,11 @@ const AKEYCODE_BACK: i32 = 4;
 
 // ── AInputEvent source classes/sources (android/input.h) ────────────
 // A device's source is a bitmask; controllers expose GAMEPAD and/or
-// JOYSTICK. We treat a motion event as a gamepad axis report only when its
-// source carries JOYSTICK (analog sticks/triggers/hat live there); key
-// events from GAMEPAD/JOYSTICK/KEYBOARD-with-buttons carry the BUTTON_*/
-// DPAD_* keycodes the shared state module maps. Mirrors the source masks in
-// the JNI glue (`is_gamepad_sources`).
+// JOYSTICK. Controller input itself belongs to the labelle-gamepad plugin,
+// which takes it through the `core.android` listeners below; these masks only
+// keep controller events out of text input and touch.
 const AINPUT_SOURCE_GAMEPAD: i32 = 0x00000401;
 const AINPUT_SOURCE_JOYSTICK: i32 = 0x01000010;
-
-// ── AMOTION_EVENT_AXIS_* (android/input.h) ──────────────────────────
-// The raw MotionEvent axis ids we sample into the shared state module's
-// forwarded-axis buffer (indexed by `input.GAMEPAD_AXIS_COUNT` / `agp.FA_*`).
-// Order here mirrors that buffer's FA_* layout.
-const AMOTION_EVENT_AXIS_X: i32 = 0;
-const AMOTION_EVENT_AXIS_Y: i32 = 1;
-const AMOTION_EVENT_AXIS_Z: i32 = 11;
-const AMOTION_EVENT_AXIS_RZ: i32 = 14;
-const AMOTION_EVENT_AXIS_RX: i32 = 12;
-const AMOTION_EVENT_AXIS_RY: i32 = 13;
-const AMOTION_EVENT_AXIS_LTRIGGER: i32 = 17;
-const AMOTION_EVENT_AXIS_RTRIGGER: i32 = 18;
-const AMOTION_EVENT_AXIS_GAS: i32 = 22;
-const AMOTION_EVENT_AXIS_BRAKE: i32 = 23;
-const AMOTION_EVENT_AXIS_HAT_X: i32 = 15;
-const AMOTION_EVENT_AXIS_HAT_Y: i32 = 16;
 
 // ── AMotionEvent actions (android/input.h), masked ──────────────────
 // The action values themselves live in `android_touch.zig`, with the logic
@@ -65,18 +46,16 @@ const AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT: u5 = 8;
 // ── NDK input functions (libandroid) ────────────────────────────────
 extern fn AInputEvent_getType(event: *AInputEvent) i32;
 extern fn AInputEvent_getSource(event: *AInputEvent) i32;
-extern fn AInputEvent_getDeviceId(event: *AInputEvent) i32;
 extern fn AMotionEvent_getAction(event: *AInputEvent) i32;
 extern fn AMotionEvent_getX(event: *AInputEvent, pointer_index: usize) f32;
 extern fn AMotionEvent_getY(event: *AInputEvent, pointer_index: usize) f32;
 extern fn AMotionEvent_getPointerCount(event: *AInputEvent) usize;
 extern fn AMotionEvent_getPointerId(event: *AInputEvent, pointer_index: usize) i32;
-extern fn AMotionEvent_getAxisValue(event: *AInputEvent, axis: i32, pointer_index: usize) f32;
 extern fn AKeyEvent_getAction(event: *AInputEvent) i32;
 extern fn AKeyEvent_getKeyCode(event: *AInputEvent) i32;
 extern fn AKeyEvent_getMetaState(event: *AInputEvent) i32;
 
-// ── Input: AInputEvent handler (touch + gamepad + text) ─────────────
+// ── Input: AInputEvent handler (touch + text) ─────────────
 // Returns 1 ("handled") for events we consume, 0 otherwise so the glue lets
 // the system process them. Keyboard KEY events go to a focused imgui text
 // field first (`input.applyAndroidTextKey`); otherwise two paths:
@@ -89,11 +68,9 @@ extern fn AKeyEvent_getMetaState(event: *AInputEvent) i32;
 //     Hover and other non-touch pointer actions are consumed but never reach
 //     the touch state (`android_touch.zig`, #145); a hovering mouse or
 //     stylus still moves the pointer position (#249).
-//   * Gamepad (#310 Stage 4): KEY events carry BUTTON_*/DPAD_* keycodes;
-//     JOYSTICK-source MOTION events carry analog sticks/triggers/hat. Both
-//     route into the shared `android_gamepad` state (via `input.zig`), keyed
-//     by `AInputEvent_getDeviceId` (the same id the JNI detection registry
-//     emits as its hotplug slot), so the engine's gamepad queries resolve.
+//   * Controllers: the labelle-gamepad plugin reads them through the
+//     `core.android` listeners. What it leaves unconsumed is kept away from
+//     text input and touch here.
 /// A finger went down since the shell last looked (`takeTap`). The shell
 /// re-shows the on-screen keyboard on a tap while a text field still has
 /// focus, after the player hid it with BACK or the keyboard's own button.
@@ -120,7 +97,6 @@ pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
     }
     const etype = AInputEvent_getType(event);
     const source = AInputEvent_getSource(event);
-    const device_id = AInputEvent_getDeviceId(event);
 
     if (etype == AINPUT_EVENT_TYPE_KEY) {
         const keycode = AKeyEvent_getKeyCode(event);
@@ -131,15 +107,6 @@ pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
         // imgui text field. A controller's DPAD/buttons never type.
         if (!from_pad and (action == AKEY_EVENT_ACTION_DOWN or action == AKEY_EVENT_ACTION_UP)) {
             if (input.applyAndroidTextKey(keycode, AKeyEvent_getMetaState(event), action == AKEY_EVENT_ACTION_DOWN)) return 1;
-        }
-        // Controller buttons (BUTTON_A/B/X/Y, L1/R1/L2/R2, thumbs, start/
-        // select/mode) and DPAD_* arrive as key events. Forward the raw
-        // keycode; the shared state module maps it to a canonical button
-        // (and ignores non-gamepad keys).
-        if (action == AKEY_EVENT_ACTION_DOWN) {
-            input.applyGamepadKey(device_id, keycode, true);
-        } else if (action == AKEY_EVENT_ACTION_UP) {
-            input.applyGamepadKey(device_id, keycode, false);
         }
         // Consume BACK when it comes from a gamepad/joystick (controllers map
         // B/select to AKEYCODE_BACK) so it doesn't quit the activity; leave
@@ -153,27 +120,9 @@ pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
 
     if (etype != AINPUT_EVENT_TYPE_MOTION) return 0;
 
-    // Joystick-source motion = gamepad analog axes (sticks, triggers, hat).
-    // Sample the raw MotionEvent axes into the forwarded-axis buffer the
-    // shared state module expects (FA_* order) and forward; the state module
-    // applies the per-device axis-routing quirk on read.
+    // Joystick-source motion (sticks, triggers, hat) is a controller's, not a
+    // pointer's: consume it so it never reaches touch.
     if ((source & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
-        var axes: [input.GAMEPAD_AXIS_COUNT]f32 = @splat(0);
-        // FA_* layout (android_gamepad_state.zig): X, Y, Z, RZ, RX, RY,
-        // LTRIGGER, RTRIGGER, GAS, BRAKE, HAT_X, HAT_Y.
-        axes[0] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_X, 0);
-        axes[1] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_Y, 0);
-        axes[2] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_Z, 0);
-        axes[3] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_RZ, 0);
-        axes[4] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_RX, 0);
-        axes[5] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_RY, 0);
-        axes[6] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_LTRIGGER, 0);
-        axes[7] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_RTRIGGER, 0);
-        axes[8] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_GAS, 0);
-        axes[9] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_BRAKE, 0);
-        axes[10] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HAT_X, 0);
-        axes[11] = AMotionEvent_getAxisValue(event, AMOTION_EVENT_AXIS_HAT_Y, 0);
-        input.applyGamepadMotion(device_id, axes);
         return 1;
     }
 
