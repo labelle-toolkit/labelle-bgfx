@@ -231,7 +231,8 @@ pub fn build(b: *std.Build) void {
     const bgfx_artifact = zbgfx_dep.artifact("bgfx");
 
     // Shared audio engine (pluggable-backends RFC, Phase 2). `src/audio.zig`
-    // now forwards to `labelle_audio.Mixer(device_backend)`; the device modules
+    // now forwards to `labelle_audio.Mixer(OutputDevice)` (the device, behind
+    // `Gated` on Android); the device modules
     // (`audio_device.zig` on desktop, the platform provider's `aaudio` on Android)
     // satisfy its `DeviceSink` contract. Wired into the `audio` module (and the host audio test module)
     // under the `labelle-audio` import key. Resolved on every target — the
@@ -461,7 +462,8 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     });
     // Shared WAV decode + PCM mixer (Phase 2). `audio.zig` instantiates
-    // `labelle_audio.Mixer(device_backend)` and forwards every public fn to it.
+    // `labelle_audio.Mixer(OutputDevice)` (the device, behind `Gated` on
+    // Android) and forwards every public fn to it.
     audio_mod.addImport("labelle-audio", labelle_audio_mod);
     // The Android output device (`aaudio`) and APK assets come from the
     // platform provider (labelle-bgfx#303), which links `libaaudio` itself.
