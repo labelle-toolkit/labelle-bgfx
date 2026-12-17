@@ -378,7 +378,15 @@ fn screenShot(
         const order: preview_readback.ChannelOrder = switch (format) {
             .RGBA8 => .rgba,
             .BGRA8 => .bgra,
-            else => return,
+            else => {
+                // An HDR or 10-bit swapchain (RGB10A2, RGBA16F, ...): say so
+                // once rather than leave the editor's preview blank without a
+                // word (labelle-bgfx#291).
+                if (preview_readback.noteUnsupportedFormat()) {
+                    log.warn("preview: the backbuffer format {s} cannot be streamed (only RGBA8/BGRA8); the editor preview stays blank", .{@tagName(format)});
+                }
+                return;
+            },
         };
         preview_readback.onCapture(width, height, pitch, order, src[0..size], yflip);
         return;

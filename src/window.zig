@@ -2075,10 +2075,10 @@ pub const preview_pbo = struct {
     pub const deinit = preview_readback.deinit;
 
     /// Publish the newest finished capture and ask for the next one, at the
-    /// current backbuffer size in pixels.
+    /// current backbuffer size in pixels (throttled, labelle-bgfx#291).
     pub fn frame() void {
         const fb = framebufferSize();
-        preview_readback.frame(fb[0], fb[1]);
+        preview_readback.frame(fb[0], fb[1], monotonicNs());
     }
 };
 

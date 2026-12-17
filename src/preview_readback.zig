@@ -27,8 +27,14 @@
 //!
 //! `onCapture` runs on bgfx's RENDER thread while `frame()` runs on the main
 //! thread, so the buffers they share are guarded by a small spin lock. The
-//! render thread never allocates: the main thread sizes both buffers when it
-//! (re)negotiates the stream.
+//! render thread never allocates: the main thread sizes all three buffers when
+//! it (re)negotiates the stream. The render thread converts into its own
+//! `staging` buffer OUTSIDE the lock and only swaps it with `back` under it
+//! (labelle-bgfx#291), so `frame()` never spins for a whole conversion.
+//!
+//! Throttle (labelle-bgfx#291): every capture stalls the render thread on the
+//! GPU copy and makes bgfx allocate a whole frame, so captures are requested
+//! at most `max_captures_per_second` times a second, not every frame.
 //!
 //! Frame format: the engine takes tightly packed, top-down RGBA8 of exactly
 //! `width * height * 4` bytes (`Preview.publishFrame`; on macOS
@@ -81,6 +87,13 @@ pub const ChannelOrder = enum { rgba, bgra };
 
 /// Which engine stream to use. macOS uses the IOSurface triple, like raylib.
 const use_iosurface = builtin.target.os.tag == .macos;
+
+/// The most captures `frame()` asks for in one second (labelle-bgfx#291). Each
+/// capture is a synchronous GPU readback on every renderer, so a 144 Hz game
+/// would otherwise stall 144 times a second for a preview pane that does not
+/// need it. 30 is the rate an editor preview is comfortable at.
+pub const max_captures_per_second = 30;
+const min_capture_interval_ns: i128 = std.time.ns_per_s / max_captures_per_second;
 
 /// Copy a bgfx capture into `dst` as tightly packed top-down RGBA8.
 ///
@@ -151,6 +164,9 @@ var stream_h: u32 = 0;
 var front: []u8 = &.{};
 /// Set by `frame()`, consumed by `window.endFrame` via `takeCaptureRequest`.
 var capture_wanted: bool = false;
+/// When `frame()` last asked for a capture (monotonic ns), for the throttle.
+/// Null: none asked for since the stream was (re)negotiated.
+var last_request_ns: ?i128 = null;
 
 // ── State shared with the render thread (guarded by `shared_lock`) ─────
 var shared_lock: SpinLock = .{};
@@ -160,6 +176,13 @@ var back_w: u32 = 0;
 var back_h: u32 = 0;
 /// `back` holds a finished capture that has not been published yet.
 var back_ready: bool = false;
+/// The render thread's conversion buffer, the same size as `back`. Owned by
+/// the render thread while `render_busy` is set; the main thread only resizes
+/// or frees it once it is clear.
+var staging: []u8 = &.{};
+var render_busy: bool = false;
+/// Set once an unsupported capture format was reported (`noteUnsupportedFormat`).
+var unsupported_reported: std.atomic.Value(bool) = .init(false);
 
 /// Wire the `engine.Preview` vtable and the allocator for the pixel buffers.
 /// Called once by the generated `main.zig` after the preview handshake.
@@ -169,10 +192,11 @@ pub fn attach(vtable: PreviewPboVtable, alloc: std.mem.Allocator) void {
 }
 
 /// Per-frame step, called from the game loop before `window.endFrame`, with
-/// the backbuffer size in pixels. Publishes the newest finished capture and
-/// asks for the next one. No-op until `attach`, and no capture is requested
-/// until the editor accepts the stream.
-pub fn frame(width: i32, height: i32) void {
+/// the backbuffer size in pixels and a monotonic clock in nanoseconds.
+/// Publishes the newest finished capture and asks for the next one, at most
+/// `max_captures_per_second` times a second. No-op until `attach`, and no
+/// capture is requested until the editor accepts the stream.
+pub fn frame(width: i32, height: i32, now_ns: i128) void {
     const v = vt orelse return;
     if (width <= 0 or height <= 0) return;
     const w: u32 = @intCast(width);
@@ -186,6 +210,7 @@ pub fn frame(width: i32, height: i32) void {
         if (!resizeBuffers(w, h)) return; // retried next frame: stream_w/h stay stale
         stream_w = w;
         stream_h = h;
+        last_request_ns = null;
     }
 
     // Take the newest finished capture, if any.
@@ -203,15 +228,42 @@ pub fn frame(width: i32, height: i32) void {
         const publish = if (use_iosurface) v.publishFrameIOSurface else v.publishFrame;
         publish(v.ctx, front) catch {};
     }
-    // Only pay for a readback when someone is reading.
-    capture_wanted = accepted;
+    // Only pay for a readback when someone is reading, and no more often than
+    // the throttle allows.
+    capture_wanted = accepted and throttleAllows(now_ns);
+    if (capture_wanted) last_request_ns = nextSlot(now_ns);
 }
 
-/// Resize `front` and `back` to `w * h * 4`. False (both buffers left empty)
-/// on allocation failure.
+/// The time the throttle counts the next interval from. It advances by one
+/// interval from the previous slot, not from `now_ns`, so a frame period that
+/// does not divide the interval does not round the rate down (240 Hz would
+/// otherwise give one capture every 9 frames, 27 a second). After a gap of
+/// two intervals or more (a pause, a slow frame) it restarts from `now_ns`,
+/// so the gap is not followed by a burst of captures catching up.
+fn nextSlot(now_ns: i128) i128 {
+    const last = last_request_ns orelse return now_ns;
+    const elapsed = now_ns - last;
+    if (elapsed < 0 or elapsed >= 2 * min_capture_interval_ns) return now_ns;
+    return last + min_capture_interval_ns;
+}
+
+/// True when enough time has passed since the last capture request. A failed
+/// clock read (`monotonicNs` returns 0) or a clock that went backwards allows
+/// a capture rather than stopping the preview: with a clock stuck at 0 every
+/// frame would otherwise see `elapsed == 0` and the preview would freeze on
+/// its first frame. Such a clock loses the throttle, not the preview.
+fn throttleAllows(now_ns: i128) bool {
+    if (now_ns <= 0) return true;
+    const last = last_request_ns orelse return true;
+    const elapsed = now_ns - last;
+    return elapsed < 0 or elapsed >= min_capture_interval_ns;
+}
+
+/// Resize `front`, `back` and `staging` to `w * h * 4`. False (all buffers
+/// left empty) on allocation failure.
 fn resizeBuffers(w: u32, h: u32) bool {
     const needed: usize = @as(usize, w) * @as(usize, h) * 4;
-    shared_lock.lock();
+    lockIdle();
     defer shared_lock.unlock();
     freeBuffersLocked();
     const f = allocator.alloc(u8, needed) catch return false;
@@ -219,18 +271,38 @@ fn resizeBuffers(w: u32, h: u32) bool {
         allocator.free(f);
         return false;
     };
+    const st = allocator.alloc(u8, needed) catch {
+        allocator.free(f);
+        allocator.free(b);
+        return false;
+    };
     front = f;
     back = b;
+    staging = st;
     back_w = w;
     back_h = h;
     return true;
 }
 
+/// Take `shared_lock` once the render thread is not converting into
+/// `staging`, so the buffers can be freed or replaced. The wait is bounded by
+/// one conversion, and it only happens on a resize or at teardown.
+fn lockIdle() void {
+    shared_lock.lock();
+    while (render_busy) {
+        shared_lock.unlock();
+        std.atomic.spinLoopHint();
+        shared_lock.lock();
+    }
+}
+
 fn freeBuffersLocked() void {
     if (front.len != 0) allocator.free(front);
     if (back.len != 0) allocator.free(back);
+    if (staging.len != 0) allocator.free(staging);
     front = &.{};
     back = &.{};
+    staging = &.{};
     back_w = 0;
     back_h = 0;
     back_ready = false;
@@ -246,6 +318,10 @@ pub fn takeCaptureRequest() bool {
 
 /// Render-thread side: store a fulfilled preview capture. A capture whose size
 /// no longer matches the negotiated stream (a resize in flight) is dropped.
+///
+/// The conversion runs OUTSIDE the lock, into `staging`, which the render
+/// thread owns while `render_busy` is set; only the swap with `back` happens
+/// under the lock (labelle-bgfx#291).
 pub fn onCapture(
     width: u32,
     height: u32,
@@ -255,15 +331,36 @@ pub fn onCapture(
     yflip: bool,
 ) void {
     shared_lock.lock();
+    if (staging.len == 0 or width != back_w or height != back_h) {
+        shared_lock.unlock();
+        return;
+    }
+    render_busy = true;
+    const dst = staging;
+    shared_lock.unlock();
+
+    const ok = convertToRgba(dst, data, width, height, pitch, order, yflip);
+
+    shared_lock.lock();
     defer shared_lock.unlock();
-    if (back.len == 0 or width != back_w or height != back_h) return;
-    if (convertToRgba(back, data, width, height, pitch, order, yflip)) back_ready = true;
+    render_busy = false;
+    if (ok) {
+        std.mem.swap([]u8, &staging, &back);
+        back_ready = true;
+    }
+}
+
+/// True the first time it is called: the screenshot callback logs an
+/// unsupported capture format (RGB10A2, RGBA16F, ...) once instead of
+/// dropping every frame without a word (labelle-bgfx#291).
+pub fn noteUnsupportedFormat() bool {
+    return !unsupported_reported.swap(true, .monotonic);
 }
 
 /// Tear down: free the buffers and close the engine stream. Safe to call when
 /// nothing was ever attached or started.
 pub fn deinit() void {
-    shared_lock.lock();
+    lockIdle();
     if (vt != null) freeBuffersLocked();
     shared_lock.unlock();
     if (vt) |v| {
@@ -273,10 +370,20 @@ pub fn deinit() void {
     stream_w = 0;
     stream_h = 0;
     capture_wanted = false;
+    last_request_ns = null;
+    unsupported_reported.store(false, .monotonic);
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────
 const testing = std.testing;
+
+/// The tests' clock: each `tick` is one frame a full throttle interval after
+/// the previous one, so the throttle never hides a capture the test expects.
+var test_clock_ns: i128 = 0;
+fn tick(width: i32, height: i32) void {
+    test_clock_ns += min_capture_interval_ns;
+    frame(width, height, test_clock_ns);
+}
 
 test "convertToRgba copies RGBA rows top-down and drops pitch padding" {
     // 2x2, pitch 12 (4 bytes of padding per row).
@@ -371,7 +478,7 @@ const FakePreview = struct {
 };
 
 test "frame is a no-op until attach" {
-    frame(4, 2);
+    tick(4, 2);
     try testing.expect(!takeCaptureRequest());
     deinit();
 }
@@ -381,7 +488,7 @@ test "the stream is offered at the backbuffer size and captures wait for accept"
     attach(fake.vtable(), testing.allocator);
     defer deinit();
 
-    frame(2, 1);
+    tick(2, 1);
     try testing.expectEqual(@as(u32, 1), fake.begins);
     try testing.expectEqual(@as(u32, 2), fake.begin_w);
     try testing.expectEqual(@as(u32, 1), fake.begin_h);
@@ -389,7 +496,7 @@ test "the stream is offered at the backbuffer size and captures wait for accept"
     try testing.expect(!takeCaptureRequest());
 
     fake.accepted = true;
-    frame(2, 1);
+    tick(2, 1);
     // Same size: no second offer.
     try testing.expectEqual(@as(u32, 1), fake.begins);
     try testing.expect(takeCaptureRequest());
@@ -402,18 +509,18 @@ test "a capture is converted on the render side and published on the next frame"
     attach(fake.vtable(), testing.allocator);
     defer deinit();
 
-    frame(2, 1);
+    tick(2, 1);
     try testing.expect(takeCaptureRequest());
     try testing.expectEqual(@as(u32, 0), fake.published);
 
     // bgfx fulfils it: a BGRA, bottom-up 2x1 capture (one row, so the flip is moot).
     onCapture(2, 1, 8, .bgra, &.{ 3, 2, 1, 4, 30, 20, 10, 40 }, true);
-    frame(2, 1);
+    tick(2, 1);
     try testing.expectEqual(@as(u32, 1), fake.published);
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 10, 20, 30, 40 }, fake.last[0..fake.last_len]);
 
     // Nothing new captured: nothing new published.
-    frame(2, 1);
+    tick(2, 1);
     try testing.expectEqual(@as(u32, 1), fake.published);
 }
 
@@ -422,15 +529,15 @@ test "a resize re-offers the stream and drops captures of the old size" {
     attach(fake.vtable(), testing.allocator);
     defer deinit();
 
-    frame(1, 1);
-    frame(2, 1); // resized before the 1x1 capture landed
+    tick(1, 1);
+    tick(2, 1); // resized before the 1x1 capture landed
     try testing.expectEqual(@as(u32, 2), fake.begins);
     onCapture(1, 1, 4, .rgba, &.{ 9, 9, 9, 9 }, false);
-    frame(2, 1);
+    tick(2, 1);
     try testing.expectEqual(@as(u32, 0), fake.published);
 
     onCapture(2, 1, 8, .rgba, &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, false);
-    frame(2, 1);
+    tick(2, 1);
     try testing.expectEqual(@as(u32, 1), fake.published);
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, fake.last[0..fake.last_len]);
 }
@@ -440,10 +547,10 @@ test "a capture is not published while the editor has not accepted" {
     attach(fake.vtable(), testing.allocator);
     defer deinit();
 
-    frame(1, 1);
+    tick(1, 1);
     onCapture(1, 1, 4, .rgba, &.{ 1, 2, 3, 4 }, false);
     fake.accepted = false; // e.g. the editor asked for a resize
-    frame(1, 1);
+    tick(1, 1);
     try testing.expectEqual(@as(u32, 0), fake.published);
     try testing.expect(!takeCaptureRequest());
 }
@@ -451,7 +558,7 @@ test "a capture is not published while the editor has not accepted" {
 test "deinit closes the stream once and leaves nothing behind" {
     var fake: FakePreview = .{};
     attach(fake.vtable(), testing.allocator);
-    frame(2, 2);
+    tick(2, 2);
     deinit();
     try testing.expectEqual(@as(u32, 1), fake.ends);
     // A late render-thread capture after teardown is dropped, not written.
@@ -460,4 +567,107 @@ test "deinit closes the stream once and leaves nothing behind" {
     // A second deinit is harmless and does not close again.
     deinit();
     try testing.expectEqual(@as(u32, 1), fake.ends);
+}
+
+test "captures are throttled to max_captures_per_second, whatever the frame rate (#291)" {
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    // A 240 Hz game over one second asks for about 30 captures, not 240.
+    const frame_ns: i128 = std.time.ns_per_s / 240;
+    var now: i128 = 1_000 * std.time.ns_per_s;
+    var requests: u32 = 0;
+    var i: u32 = 0;
+    while (i < 240) : (i += 1) {
+        frame(4, 4, now);
+        if (takeCaptureRequest()) requests += 1;
+        now += frame_ns;
+    }
+    try testing.expect(requests >= max_captures_per_second - 1 and requests <= max_captures_per_second + 1);
+
+    // After a pause, one capture, not a burst catching up.
+    now += 5 * std.time.ns_per_s;
+    var burst: u32 = 0;
+    i = 0;
+    while (i < 4) : (i += 1) {
+        frame(4, 4, now);
+        if (takeCaptureRequest()) burst += 1;
+        now += frame_ns;
+    }
+    try testing.expectEqual(@as(u32, 1), burst);
+
+    // A game slower than the cap captures every frame.
+    var slow: u32 = 0;
+    i = 0;
+    while (i < 10) : (i += 1) {
+        now += std.time.ns_per_s / 20;
+        frame(4, 4, now);
+        if (takeCaptureRequest()) slow += 1;
+    }
+    try testing.expectEqual(@as(u32, 10), slow);
+}
+
+test "a resize asks for a capture at once, and a clock that goes back does not stop the preview (#291)" {
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    frame(2, 2, 5_000);
+    try testing.expect(takeCaptureRequest());
+    frame(2, 2, 5_001); // within the interval
+    try testing.expect(!takeCaptureRequest());
+    frame(3, 2, 5_002); // resized: the throttle restarts
+    try testing.expect(takeCaptureRequest());
+    frame(3, 2, 0); // clock read failed (0): still captures
+    try testing.expect(takeCaptureRequest());
+}
+
+test "a clock stuck at 0 does not freeze the preview on its first frame (#291)" {
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    var i: u32 = 0;
+    while (i < 5) : (i += 1) {
+        frame(2, 2, 0); // monotonicNs() failed on every frame
+        try testing.expect(takeCaptureRequest());
+    }
+}
+
+test "deinit re-arms the unsupported-format warning (#291)" {
+    unsupported_reported.store(false, .monotonic);
+    try testing.expect(noteUnsupportedFormat());
+    deinit();
+    try testing.expect(noteUnsupportedFormat());
+    deinit();
+}
+
+test "onCapture converts into staging and swaps it in; a failed conversion keeps the last frame (#291)" {
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    tick(1, 1);
+    const staging_before = staging.ptr;
+    const back_before = back.ptr;
+    onCapture(1, 1, 4, .rgba, &.{ 1, 2, 3, 4 }, false);
+    // The converted buffer became `back`; the old `back` is the next staging.
+    try testing.expectEqual(staging_before, back.ptr);
+    try testing.expectEqual(back_before, staging.ptr);
+    try testing.expect(!render_busy);
+
+    // A short source fails to convert: nothing swapped, the ready frame stays.
+    onCapture(1, 1, 4, .rgba, &.{ 9, 9 }, false);
+    try testing.expectEqual(staging_before, back.ptr);
+    tick(1, 1);
+    try testing.expectEqual(@as(u32, 1), fake.published);
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4 }, fake.last[0..fake.last_len]);
+}
+
+test "noteUnsupportedFormat is true once (#291)" {
+    unsupported_reported.store(false, .monotonic);
+    try testing.expect(noteUnsupportedFormat());
+    try testing.expect(!noteUnsupportedFormat());
+    try testing.expect(!noteUnsupportedFormat());
 }
