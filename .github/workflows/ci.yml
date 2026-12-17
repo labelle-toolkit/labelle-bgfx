@@ -584,6 +584,26 @@ jobs:
           # name survives emcc's HTML minifier; comments may not.
           grep -q "labelleCanvasResizable" zig-out/web/wasm_demo.html \
             || { echo "FAIL: wasm_demo.html is not example/wasm_shell.html"; exit 1; }
+      # labelle-bgfx#304: browser persistence belongs to the project's Web
+      # platform provider (labelle-web), not the renderer. bgfx must neither
+      # declare nor request labelle-web: Zig fetches only what build.zig.zon
+      # declares, so the example above was built without it. Comments are
+      # stripped first: they may mention the package.
+      - name: bgfx does not depend on labelle-web (#304)
+        run: |
+          set -euo pipefail
+          zon=$(sed 's|//.*$||' build.zig.zon)
+          if grep -nE '\.labelle_web[[:space:]]*=|labelle-web/archive' <<< "$zon"; then
+            echo "FAIL: build.zig.zon declares labelle-web"; exit 1
+          fi
+          code=$(sed 's|//.*$||' build.zig)
+          if grep -nE '(lazyDependency|dependencyLazy|dependency)\("labelle_web"|"persistent_storage"|web_storage\.c' <<< "$code"; then
+            echo "FAIL: build.zig requests labelle-web or its bridge"; exit 1
+          fi
+          if grep -nE 'persistent_storage|PersistentStorage' src/gfx.zig; then
+            echo "FAIL: gfx.zig still re-exports storage bindings"; exit 1
+          fi
+          echo "ok: bgfx builds for the web without labelle-web"
       # labelle-bgfx#163: the hook's emcc link (`backend.hook.zig` emLinkStep,
       # the code a generated game runs) must activate the emsdk DEPENDENCY
       # when it falls back to it and it is installed but not activated. The

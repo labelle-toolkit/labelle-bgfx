@@ -1736,10 +1736,9 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     // labelle-bgfx#99): the EM_JS half driving the DOM Fullscreen API.
     gfx_mod.addCSourceFile(.{ .file = b.path("src/web_fullscreen.c"), .flags = &.{} });
     gfx_mod.addCSourceFile(.{ .file = b.path("src/web_cursor.c"), .flags = &.{} });
-    if (b.dependencyLazy("labelle_web", .{ .target = target, .optimize = optimize })) |web_storage| {
-        gfx_mod.addImport("persistent_storage", web_storage.module("storage"));
-        gfx_mod.addCSourceFile(.{ .file = web_storage.path("src/web_storage.c"), .flags = &.{} });
-    } else |_| {}
+    // No IndexedDB bridge here (labelle-bgfx#304): the project's Web platform
+    // provider compiles it into the game, and the generated main.zig hands
+    // its bindings to the engine (labelle-assembler#998).
 
     // ── Input backend module ────────────────────────────────────────
     // No zglfw (desktop-only) — src/input.zig comptime-gates every zglfw

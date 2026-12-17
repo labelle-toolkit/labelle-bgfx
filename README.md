@@ -212,6 +212,29 @@ desktop and wasm builds never fetch it (#303).
   exports its frame counter as `labelle_renderer_frames_presented` (it was
   `labelle_bgfx_frames_presented`).
 
+## Web: browser storage comes from the provider
+
+From 0.58.0, bgfx carries no browser persistence (#304). It no longer pins
+[`labelle-web`](https://github.com/labelle-toolkit/labelle-web), compiles its
+IndexedDB bridge (`web_storage.c`) or re-exports `gfx.PersistentStorage`. A
+wasm build of bgfx therefore never fetches labelle-web.
+
+A game that saves in the browser selects the Web platform provider instead:
+
+- labelle-web with labelle-web#59 (after 0.8.0) as a project plugin. Its
+  `wire` compiles the bridge into the game once. 0.8.0 puts its bindings file
+  in two modules of the game and does not compile.
+- labelle-assembler with #998 and #1007 (after 0.145.0). The generated
+  `main.zig` declares `DefaultStorage` and hands it the provider's bindings.
+  0.144.0 and 0.145.0 forward this package's Android options to the wasm
+  provider, and the build does not configure.
+- labelle-engine >= 6.3.0 (`storage.DefaultWith`, engine#977).
+
+Without a provider, `DefaultStorage` on wasm reports `Unavailable`. Desktop
+and Android keep the engine's file storage. Older bgfx releases still work with
+an older assembler: their `PersistentStorage` is the engine's legacy lookup,
+and labelle-web 0.8.0 skips its own bridge when bgfx already links one.
+
 | Path | Role |
 |------|------|
 | `backend.manifest.zon` | Codegen contract the assembler reads (run-loop style, templates, build fragments). |
