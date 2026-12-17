@@ -397,8 +397,8 @@ pub const PostPassUniforms = core.backend_contract.PostPassUniforms;
 // ── In-engine video (#549 Path A) ──────────────────────────────────────
 // VideoPlayer wires a decoder → dynamic texture → drawTexturePro. Generic over
 // the decoder so the same player drives ffmpeg (desktop) or AMediaCodec
-// (Android). The Android decoder comes from the `labelle_android` package
-// (#149 phase 1d) and is imported only on Android; the pure `yuv`/`planes`
+// (Android). The Android decoder comes from the game's platform provider,
+// labelle-android (`platform_provider`, #303), and is imported only on Android; the pure `yuv`/`planes`
 // helpers both decoders share live in `labelle-core.video_frames` (#302).
 // The NATIVE decoders are desktop/Android-only: the desktop decoder shells out
 // to ffmpeg and the CPU YUV path uses `std.Thread.spawn`, neither of which is
@@ -411,7 +411,7 @@ const is_wasm = @import("builtin").target.cpu.arch.isWasm();
 pub const VideoPlayer = if (is_wasm) struct {} else @import("video/player.zig").Player;
 pub const DesktopVideoDecoder = if (is_wasm) struct {} else @import("video/desktop.zig").VideoDecoder;
 const is_android_target = @import("builtin").target.abi == .android or @import("builtin").target.abi == .androideabi;
-pub const AndroidVideoDecoder = if (is_android_target) @import("labelle_android").video.VideoDecoder else struct {};
+pub const AndroidVideoDecoder = if (is_android_target) @import("platform_provider").video.VideoDecoder else struct {};
 // VideoBackend satisfies core.VideoInterface: a name → player handle pool the
 // assembler wires into the engine's VideoImpl slot, so a game plays a clip with
 // just its asset name (#549).

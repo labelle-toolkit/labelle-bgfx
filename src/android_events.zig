@@ -1,14 +1,21 @@
-/// NativeActivity input: the `AInputEvent` handler the bgfx Android shell
-/// (`android_app.zig`) installs as `app.onInputEvent`. Split out of the shell
-/// so the lifecycle file stays readable; it is part of the same `android_app`
-/// module, so the `input` named import resolves here too.
-const input = @import("input");
+/// NativeActivity input for bgfx: a `core.android` input-event listener
+/// (labelle-bgfx#303). labelle-android's runtime hands every `AInputEvent` to
+/// the `core.android` listeners in registration order; this one turns touch
+/// and text keys into the backend's input state. It must run AFTER a plugin's
+/// listener (labelle-gamepad takes controller events, BACK included), so the
+/// generated `android_main` calls `register` and `gameInit` calls `keepLast`
+/// once the plugins have registered theirs.
+const std = @import("std");
+const input = @import("input.zig");
 const core = @import("labelle-core");
-const shell = @import("android_app.zig");
 const android_touch = @import("android_touch.zig");
 
-const android_app = shell.android_app;
-const AInputEvent = shell.AInputEvent;
+comptime {
+    if (!@hasDecl(core, "android") or !@hasDecl(core, "platform"))
+        @compileError("labelle-bgfx on Android needs labelle-core >= 3.2.0 (`core.android` and `core.platform`); set the project's .core_version to 3.2.0 or newer.");
+}
+
+const AInputEvent = if (@hasDecl(core, "android")) core.android.AInputEvent else opaque {};
 
 // ── AInputEvent types (android/input.h) ─────────────────────────────
 const AINPUT_EVENT_TYPE_KEY: i32 = 1;
@@ -56,8 +63,8 @@ extern fn AKeyEvent_getKeyCode(event: *AInputEvent) i32;
 extern fn AKeyEvent_getMetaState(event: *AInputEvent) i32;
 
 // ── Input: AInputEvent handler (touch + text) ─────────────
-// Returns 1 ("handled") for events we consume, 0 otherwise so the glue lets
-// the system process them. Keyboard KEY events go to a focused imgui text
+// Returns true ("handled") for events we consume, false otherwise so the
+// system processes them. Keyboard KEY events go to a focused imgui text
 // field first (`input.applyAndroidTextKey`); otherwise two paths:
 //
 //   * Touch (motion events from a touchscreen / mouse-like source) is mapped
@@ -68,12 +75,12 @@ extern fn AKeyEvent_getMetaState(event: *AInputEvent) i32;
 //     Hover and other non-touch pointer actions are consumed but never reach
 //     the touch state (`android_touch.zig`, #145); a hovering mouse or
 //     stylus still moves the pointer position (#249).
-//   * Controllers: the labelle-gamepad plugin reads them through the
-//     `core.android` listeners. What it leaves unconsumed is kept away from
-//     text input and touch here.
-/// A finger went down since the shell last looked (`takeTap`). The shell
-/// re-shows the on-screen keyboard on a tap while a text field still has
-/// focus, after the player hid it with BACK or the keyboard's own button.
+//   * Controllers: the labelle-gamepad plugin reads them through its own
+//     `core.android` listener, which runs before this one (`keepLast`). What
+//     it leaves unconsumed is kept away from text input and touch here.
+/// A finger went down since the runtime last looked (`takeTap`). It re-shows
+/// the on-screen keyboard on a tap while a text field still has focus, after
+/// the player hid it with BACK or the keyboard's own button.
 var tapped: bool = false;
 
 /// Which finger is the primary pointer, across motion events (#145).
@@ -84,17 +91,21 @@ pub fn takeTap() bool {
     return tapped;
 }
 
-pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
-    _ = app;
-    // Listeners registered with `core.android` (a plugin's input source,
-    // labelle-bgfx#293) see every event first. One that consumes it ends
-    // here: the event is reported handled and skips the paths below. With no
-    // listener, or none consuming, this changes nothing. The generated build
-    // swaps in the project's `.core_version`, which may predate
-    // `core.android` (v3.1.0); with such a core this step is compiled out.
-    if (comptime @hasDecl(core, "android")) {
-        if (core.android.dispatchInputEvent(@ptrCast(event))) return 1;
-    }
+/// Join the `core.android` listeners. Called once from the generated
+/// `android_main`, before the runtime's loop starts.
+pub fn register() void {
+    core.android.addInputEventListener(&onInputEvent) catch
+        std.log.err("bgfx: core.android has no room for the touch/text listener; touch input is off", .{});
+}
+
+/// Move this listener behind any registered since `register` (a plugin's, at
+/// game init), so controllers reach the plugin first. Idempotent.
+pub fn keepLast() void {
+    core.android.removeInputEventListener(&onInputEvent);
+    register();
+}
+
+pub fn onInputEvent(event: *AInputEvent) bool {
     const etype = AInputEvent_getType(event);
     const source = AInputEvent_getSource(event);
 
@@ -106,24 +117,24 @@ pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
         // The on-screen keyboard (or a hardware one) typing into a focused
         // imgui text field. A controller's DPAD/buttons never type.
         if (!from_pad and (action == AKEY_EVENT_ACTION_DOWN or action == AKEY_EVENT_ACTION_UP)) {
-            if (input.applyAndroidTextKey(keycode, AKeyEvent_getMetaState(event), action == AKEY_EVENT_ACTION_DOWN)) return 1;
+            if (input.applyAndroidTextKey(keycode, AKeyEvent_getMetaState(event), action == AKEY_EVENT_ACTION_DOWN)) return true;
         }
         // Consume BACK when it comes from a gamepad/joystick (controllers map
         // B/select to AKEYCODE_BACK) so it doesn't quit the activity; leave
         // the genuine system BACK (touchscreen/system source) unhandled so it
-        // still navigates. Other gamepad keys stay unconsumed (return 0) —
+        // still navigates. Other gamepad keys stay unconsumed (return false) —
         // the system does nothing useful with BUTTON_*/DPAD_*, and consuming
         // them all would swallow HOME/volume on odd devices.
-        if (keycode == AKEYCODE_BACK and from_pad) return 1;
-        return 0;
+        if (keycode == AKEYCODE_BACK and from_pad) return true;
+        return false;
     }
 
-    if (etype != AINPUT_EVENT_TYPE_MOTION) return 0;
+    if (etype != AINPUT_EVENT_TYPE_MOTION) return false;
 
     // Joystick-source motion (sticks, triggers, hat) is a controller's, not a
     // pointer's: consume it so it never reaches touch.
     if ((source & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK) {
-        return 1;
+        return true;
     }
 
     const raw_action = AMotionEvent_getAction(event);
@@ -148,7 +159,7 @@ pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
     // A hovering mouse or stylus moves the pointer, with no touch (#249).
     if (u.hover) |p| input.setHoverPointer(p.x, p.y);
     if (u.hover_exit) input.clearHover();
-    if (!u.is_touch) return 1;
+    if (!u.is_touch) return true;
 
     // The primary pointer's position drives the pointer location.
     if (u.primary) |p| input.setTouchPointer(0, p.x, p.y, p.id);
@@ -177,5 +188,5 @@ pub fn onInputEvent(app: *android_app, event: *AInputEvent) callconv(.c) c_int {
         input.setPointerDown(false);
         input.clearTouch();
     }
-    return 1;
+    return true;
 }

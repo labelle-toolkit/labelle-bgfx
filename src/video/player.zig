@@ -3,7 +3,7 @@
 //!
 //! Generic over the decoder so the same wiring drives either backend decoder:
 //!   - desktop: `video/desktop.zig` (ffmpeg)
-//!   - Android: `labelle_android.video.VideoDecoder` (AMediaCodec, #149 1d)
+//!   - Android: labelle-android `video.VideoDecoder` (AMediaCodec, #149 1d)
 //! A decoder just needs `width()`, `height()`, `decodeFrame([]u8) ?f64`, and
 //! `deinit()`. `decodeFrame` fills the RGBA8 buffer and returns the decoded
 //! frame's presentation timestamp in seconds (the PTS, used for A/V sync), or

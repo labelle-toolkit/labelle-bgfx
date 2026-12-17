@@ -234,7 +234,7 @@ pub const VideoDecoder = struct {
     /// (interleaved) via ffmpeg — the format `audio.loadMusicFromPcm` wants.
     /// Returns null if the clip has no audio track or ffmpeg fails. Caller owns
     /// the returned slice. (Android decodes the track in-process with
-    /// AMediaCodec instead — see `labelle_android.video.decodeTrack`.)
+    /// AMediaCodec instead — see labelle-android `video.decodeTrack`.)
     pub fn decodeAudioPcm(allocator: std.mem.Allocator, path: []const u8) ?[]i16 {
         const qpath = shellQuote(allocator, path) catch return null;
         defer allocator.free(qpath);

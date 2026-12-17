@@ -187,10 +187,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # Pair the Zig 0.17.1 CLI tag with its released assembler. The former
-      # v0.109.0 assembler used the removed std.Build.args API.
-      LABELLE_CLI_TAG: v5.0.0
-      LABELLE_ASSEMBLER_TAG: v0.128.0
+      # Pair the Zig 0.17.1 CLI tag with its released assembler. Android needs
+      # assembler >= 0.144.0: platform provider contract v1 (forwarding the
+      # provider's NDK options, injecting `platform_provider`), labelle-bgfx#303.
+      LABELLE_CLI_TAG: v5.3.2
+      LABELLE_ASSEMBLER_TAG: v0.144.0
     steps:
       - name: Checkout labelle-bgfx
         uses: actions/checkout@v4
@@ -369,15 +370,13 @@ jobs:
             grep -q " $sym$" <<< "$defined" || { echo "FAIL: $sym not exported"; exit 1; }
           done
 
-      # ── labelle-cli#405 D11: the `android` provider next to bgfx ──────
-      # A project that lists the provider plugin (labelle-android) gets that
-      # package twice: the assembler wires the plugin as a `.path` dep, bgfx
-      # pins it by url+hash, and Zig never merges the two, even at the same
-      # release. Both copies compile the JNI C, so the `libgame.so` link fails
-      # on `duplicate symbol: labelle_android_*` unless bgfx's build hook
-      # (`backend.hook.zig` `unifyLabelleAndroid`) points bgfx's imports at
-      # the plugin's module. test/android-provider is that project.
-      - name: D11 — provider plugin + bgfx link ONE labelle_android (cli#405)
+      # ── labelle-bgfx#303: bgfx through the `android` platform provider ──
+      # bgfx pins no labelle-android: the provider plugin (labelle-android
+      # >= 0.11.0) owns the NDK, the NativeActivity runtime and the JNI C, and
+      # the assembler injects its module as `platform_provider`. The link
+      # proves one copy of each symbol (duplicates fail it); `nm` checks the
+      # runtime's exports and that bgfx exports only the renamed frame counter.
+      - name: Platform provider — bgfx on labelle-android's runtime (#303)
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
@@ -385,37 +384,51 @@ jobs:
           cd "$GITHUB_WORKSPACE/labelle-bgfx/test/android-provider"
           labelle="$GITHUB_WORKSPACE/labelle-cli/zig-out/bin/labelle"
           "$labelle" providers fetch
-          "$labelle" generate --platform=android 2>&1 | tee "$RUNNER_TEMP/d11-generate.log"
-          if grep -q 'could not link dep' "$RUNNER_TEMP/d11-generate.log"; then
+          "$labelle" generate --platform=android 2>&1 | tee "$RUNNER_TEMP/provider-generate.log"
+          if grep -q 'could not link dep' "$RUNNER_TEMP/provider-generate.log"; then
             echo "FAIL: generate could not link a package"; exit 1
           fi
-          # The link IS the check: duplicate JNI C fails it.
           (cd .labelle/bgfx_android && zig build)
 
           so=$(find .labelle/bgfx_android/zig-out -name 'libgame.so' | head -1)
           if [ -z "$so" ]; then echo "FAIL: libgame.so not found"; exit 1; fi
           fail=0
-          defined=$(nm -D --defined-only "$so" | awk '$3 ~ /^labelle_android_/ { print $3 }' | sort)
-          for sym in labelle_android_acquire_env labelle_android_read_intent_extras \
-                     labelle_android_app_is_debuggable labelle_android_force_window_relayout; do
-            n=$(printf '%s\n' "$defined" | grep -cx "$sym" || true)
-            if [ "$n" -ne 1 ]; then echo "FAIL: $sym defined $n times (want 1)"; fail=1; else echo "ok    $sym x1"; fi
+          defined=$(nm -D --defined-only "$so" | awk '{ print $3 }' | sort)
+          once() {
+            n=$(printf '%s\n' "$defined" | grep -cx "$1" || true)
+            if [ "$n" -ne 1 ]; then echo "FAIL: $1 defined $n times (want 1)"; fail=1; else echo "ok    $1 x1"; fi
+          }
+          for sym in android_main ANativeActivity_onCreate \
+                     labelle_android_acquire_env labelle_android_read_intent_extras \
+                     labelle_android_app_is_debuggable labelle_android_force_window_relayout \
+                     labelle_platform_get_native_activity labelle_platform_internal_data_path \
+                     labelle_platform_display_scale labelle_renderer_frames_presented; do
+            once "$sym"
           done
+          if printf '%s\n' "$defined" | grep -qx labelle_bgfx_frames_presented; then
+            echo "FAIL: bgfx still exports labelle_bgfx_frames_presented"; fail=1
+          fi
           dups=$(printf '%s\n' "$defined" | uniq -d)
           if [ -n "$dups" ]; then echo "FAIL: duplicated: $dups"; fail=1; fi
-          # The mechanism, not just the count: the JNI C in the .so is the
-          # PLUGIN's copy (.labelle/deps/labelle-android), and bgfx's
-          # hash-fetched copy (zig-pkg/labelle_android-<ver>-<hash>) is absent.
-          # Into a file first: `strings | grep -q` under pipefail fails on the
-          # SIGPIPE when grep stops reading early.
-          strings -a "$so" > "$RUNNER_TEMP/d11-strings.txt"
-          if ! grep -q 'deps/labelle-android/src/jni/intent_extras\.c' "$RUNNER_TEMP/d11-strings.txt"; then
-            echo "FAIL: the JNI C is not the provider plugin's copy"; fail=1
-          fi
-          if grep -q 'labelle_android-[0-9][0-9.]*-[A-Za-z0-9_-]*/src/jni' "$RUNNER_TEMP/d11-strings.txt"; then
-            echo "FAIL: bgfx's own labelle_android copy reached the .so"; fail=1
-          fi
           exit "$fail"
+
+      # labelle-bgfx#303 condition 5: a desktop build of bgfx fetches no
+      # labelle-android. Zig fetches only what build.zig.zon declares, so the
+      # package must not be declared there nor requested from build.zig.
+      # Comments are stripped first: they may mention the package.
+      - name: Desktop bgfx does not depend on labelle-android (#303)
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/labelle-bgfx"
+          zon=$(sed 's|//.*$||' build.zig.zon)
+          if grep -nE '\.labelle_android[[:space:]]*=|labelle-android/archive' <<< "$zon"; then
+            echo "FAIL: build.zig.zon declares labelle-android"; exit 1
+          fi
+          code=$(sed 's|//.*$||' build.zig)
+          if grep -nE '(lazyDependency|dependency)\("labelle_android"|@import\("labelle_android"\)' <<< "$code"; then
+            echo "FAIL: build.zig requests labelle-android"; exit 1
+          fi
+          echo "ok: bgfx declares no labelle-android dependency"
 
       # ── The gap this job had (labelle-bgfx#104) ──────────────────────
       # Everything above only CROSS-COMPILES. An .so that aborts in `gameInit`

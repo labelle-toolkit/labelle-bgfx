@@ -13,7 +13,7 @@ const platform = @import("platform.zig");
 const bgfx_callback = @import("bgfx_callback.zig");
 /// `LABELLE_BGFX_RENDERER` table + D4 requested/actual verdict (labelle-bgfx#176).
 const renderer_select = @import("renderer_select.zig");
-/// Presented-frame counter behind the exported `labelle_bgfx_frames_presented`
+/// Presented-frame counter behind the exported `labelle_renderer_frames_presented`
 /// (labelle-bgfx#182). Reset on every successful init and after every
 /// shutdown; bumped after each per-frame `bgfx.frame()` in `endFrame`.
 const frame_counter = @import("frame_counter.zig");
@@ -190,7 +190,7 @@ pub fn displayScale() f32 {
         return if (r > 0) @floatCast(r) else 1.0;
     }
     if (is_android) {
-        const s = labelle_bgfx_display_scale();
+        const s = labelle_platform_display_scale();
         return if (s > 0) s else 1.0;
     }
     if (glfw_window) |win| {
@@ -216,7 +216,7 @@ pub fn displayScale() f32 {
 ///   * Windows — `GetUserDefaultLocaleName`.
 ///   * Linux   — `LC_ALL` → `LC_MESSAGES` → `LANG`, skipping `C`/`POSIX`.
 pub fn systemLocale(buf: []u8) ?[]const u8 {
-    if (comptime is_android) return nonEmpty(buf[0..labelle_bgfx_system_locale(buf.ptr, buf.len)]);
+    if (comptime is_android) return nonEmpty(buf[0..labelle_platform_system_locale(buf.ptr, buf.len)]);
     if (comptime is_wasm) return copyTag(buf, std.mem.span(em.emscripten_run_script_string("navigator.language||''")));
     switch (comptime builtin.target.os.tag) {
         .macos => return macosPreferredLanguage(buf),
@@ -376,15 +376,13 @@ fn liveOrCached(live: [2]i32, cached: [2]i32) [2]i32 {
     return if (live[0] > 0 and live[1] > 0) live else cached;
 }
 
-// The Android density scale, exported by the NativeActivity shell
-// (`android_app.zig`) as a C symbol so this module reaches it without importing
-// the shell (which would cycle — the shell imports `input`, and so does this).
-// Only referenced in the `is_android` branch of `displayScale`, so desktop/wasm
-// never link it.
-extern fn labelle_bgfx_display_scale() f32;
-// The Android device locale, same C-symbol bridge as the density above
-// (`android_app.zig`); only referenced in `systemLocale`'s Android branch.
-extern fn labelle_bgfx_system_locale(buf: [*]u8, len: usize) usize;
+// The Android density scale, exported by labelle-android's NativeActivity
+// runtime (>= 0.11.0, labelle-bgfx#303) as a C symbol. Only referenced in the
+// `is_android` branch of `displayScale`, so desktop/wasm never link it.
+extern fn labelle_platform_display_scale() f32;
+// The Android device locale, same C-symbol bridge as the density above; only
+// referenced in `systemLocale`'s Android branch.
+extern fn labelle_platform_system_locale(buf: [*]u8, len: usize) usize;
 
 /// Reconcile the bgfx backbuffer with the current physical framebuffer size.
 ///
@@ -499,6 +497,52 @@ var android_native_window: ?*anyopaque = null;
 pub fn setAndroidNativeWindow(handle: ?*anyopaque) void {
     android_native_window = handle;
 }
+
+// ── core.platform renderer hooks (labelle-bgfx#303) ────────────────────
+// labelle-android's NativeActivity runtime owns the loop and decides which
+// activity instance holds the surface (#143). It reports the surface through
+// `core.platform`, and these hooks bring bgfx up and down on the app thread.
+// The game's init / surface-lost / surface-restored callbacks are the
+// runtime's to order around them.
+
+/// Used when the provider reports a surface without a positive size.
+const android_default_width: i32 = 800;
+const android_default_height: i32 = 600;
+
+/// Bring bgfx up against the new `ANativeWindow`. Always the new window's
+/// size, never one cached before a loss: a resume can come back in the other
+/// orientation (#66).
+fn androidSurfaceCreated(surface: core.platform.NativeSurface) void {
+    setAndroidNativeWindow(surface.handle);
+    const w = if (surface.width > 0) surface.width else android_default_width;
+    const h = if (surface.height > 0) surface.height else android_default_height;
+    initWindow(w, h, "labelle");
+    std.log.info("bgfx: surface created {d}x{d}", .{ w, h });
+}
+
+/// Tear bgfx down (programs first, then `bgfx.shutdown`) and forget the
+/// window before the provider frees it.
+fn androidSurfaceDestroyed() void {
+    teardownSurface();
+    setAndroidNativeWindow(null);
+    std.log.info("bgfx: shutdownPrograms + bgfx.shutdown (surface lost)", .{});
+}
+
+/// In-place geometry change (rotation, multi-window, fold): re-read the live
+/// size through the one reconcile path desktop resizes take (#66).
+fn androidSurfaceResized(new_width: i32, new_height: i32) void {
+    _ = new_width;
+    _ = new_height;
+    reconcileSurface("surface_resized");
+}
+
+/// What the generated bgfx-Android `android_main` registers with
+/// `core.platform.setRendererHooks` before handing the loop to the runtime.
+pub const android_renderer_hooks: core.platform.RendererHooks = .{
+    .surface_created = &androidSurfaceCreated,
+    .surface_destroyed = &androidSurfaceDestroyed,
+    .surface_resized = &androidSurfaceResized,
+};
 
 pub fn setConfigFlags(flags: ConfigFlags) void {
     window_hidden = flags.window_hidden;
@@ -1203,10 +1247,11 @@ pub fn shouldQuit() bool {
 ///
 /// Every call also records the request (`quitRequested`). That is how the
 /// platform shells without a GLFW window see it: on Android the generated
-/// `gameFrame` forwards `game.quit()` here, and the shell (`android_app.zig`)
-/// polls `quitRequested()` after each frame and asks the platform to close the
-/// app. `shouldQuit` stays false there — the shell's loop ends when the
-/// platform destroys the app, not on this flag (FP#979).
+/// `gameFrame` forwards `game.quit()` here, and labelle-android's runtime
+/// polls `quitRequested()` after each frame (`setQuitQuery`, registered by the
+/// generated `android_main`) and asks the platform to close the app.
+/// `shouldQuit` stays false there — the loop ends when the platform destroys
+/// the app, not on this flag (FP#979).
 pub fn requestQuit() void {
     quit_requested.store(true, .release);
     if (no_glfw) return;

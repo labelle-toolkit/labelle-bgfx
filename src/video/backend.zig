@@ -32,13 +32,13 @@ const desktop = @import("desktop.zig");
 const is_android = builtin.target.abi == .android or builtin.target.abi == .androideabi;
 // Only the Android build imports the platform decoder (#302); desktop and
 // shared paths never reference labelle-android.
-const android = if (is_android) @import("labelle_android").video else struct {};
+const android = if (is_android) @import("platform_provider").video else struct {};
 const android_audio = android;
 const Decoder = if (is_android) android.VideoDecoder else desktop.VideoDecoder;
 
 // Android asset access: the bgfx Android shell exposes the running
 // NativeActivity (C export); its AAssetManager resolves bundled clips by name.
-extern fn labelle_bgfx_get_native_activity() ?*anyopaque;
+extern fn labelle_platform_get_native_activity() ?*anyopaque;
 const AAssetManager = opaque {};
 const AAsset = opaque {};
 extern fn AAssetManager_open(*AAssetManager, [*:0]const u8, c_int) ?*AAsset;
@@ -138,7 +138,7 @@ pub const VideoBackend = struct {
     pub fn openVideo(name: []const u8) u32 {
         const idx = freeSlot() orelse return 0;
         if (is_android) {
-            const act = labelle_bgfx_get_native_activity() orelse return 0;
+            const act = labelle_platform_get_native_activity() orelse return 0;
             // ANativeActivity field 8 is `assetManager` (callbacks, vm, env,
             // clazz, internalDataPath, externalDataPath, sdkVersion, instance,
             // assetManager…).

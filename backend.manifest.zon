@@ -85,7 +85,7 @@
     //   - `.android`            — templates/android.txt exists (the bgfx Android
     //                             backend, epic #296). NO wasm/ios templates, so
     //                             those platform caps are deliberately absent.
-    //   - `.surface_loss`       — src/android_app.zig registers
+    //   - `.surface_loss`       — templates/android.txt registers
     //                             `setSurfaceLostCallback`/`setSurfaceRestoredCallback`
     //                             for the Android GPU surface destroy/recreate
     //                             lifecycle; also the android-derived requirement.

@@ -6,7 +6,7 @@
 ///
 /// `audio.zig` selects this module on desktop and labelle-android's AAudio
 /// device on Android (`const device_backend = if (is_android)
-/// @import("labelle_android").aaudio else @import("audio_device.zig");`,
+/// @import("platform_provider").aaudio else @import("audio_device.zig");`,
 /// #306 → #149 phase 1c). Both expose the same control surface:
 ///
 ///   * `ensureStarted(mix: MixFn) void` — lazily open + start the playback

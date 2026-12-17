@@ -302,9 +302,9 @@ pub fn androidDir(buf: []u8, files_dir: []const u8, fingerprint: []const u8) []c
 const is_android = builtin.target.os.tag == .linux and
     (builtin.target.abi == .android or builtin.target.abi == .androideabi);
 
-/// The activity's files dir, exported by `android_app.zig` (a C symbol, so
-/// this module doesn't import the shell). Only referenced on Android.
-extern fn labelle_bgfx_internal_data_path() ?[*:0]const u8;
+/// The activity's files dir, exported by labelle-android's runtime (a C
+/// symbol, labelle-bgfx#303). Only referenced on Android.
+extern fn labelle_platform_internal_data_path() ?[*:0]const u8;
 /// bionic's property API. Not `__system_property_get`: for a read-only
 /// property longer than 91 bytes it returns a fixed diagnostic string, so two
 /// builds with long fingerprints would hash alike (CodeRabbit on #219).
@@ -349,7 +349,7 @@ pub fn configureForPlatform() void {
         .default => {},
     }
     if (comptime !is_android) return configure(null);
-    const files = labelle_bgfx_internal_data_path() orelse return configure(null);
+    const files = labelle_platform_internal_data_path() orelse return configure(null);
     // No fingerprint, no default cache (a stale driver binary is the risk).
     const info = __system_property_find("ro.build.fingerprint") orelse return configure(null);
     var fp: Fingerprint = .{};

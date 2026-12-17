@@ -223,7 +223,7 @@ var desktop_scale: desktop_pointer.Pos = .{ .x = 1, .y = 1 };
 
 // ── Android touch state ─────────────────────────────────────────────
 // On Android there is no GLFW mouse — touch is the pointer. The
-// NativeActivity glue (src/android_app.zig) feeds these from
+// touch listener (src/android_events.zig) feeds these from
 // `AMotionEvent_*`. We model a single primary pointer mapped onto
 // mouse button 0 + the mouse cursor position, so the engine's existing
 // mouse-driven hit-testing/UI sees touch transparently. `touch_active`
@@ -932,7 +932,7 @@ pub fn getMouseWheelMove() f32 {
 // ── Touch ─────────────────────────────────────────────────
 //
 // Desktop (GLFW) has no touch — every getter returns the empty state.
-// On Android the NativeActivity glue (src/android_app.zig) feeds the
+// On Android the touch listener (src/android_events.zig) feeds the
 // single primary pointer via the setters below; the getters then report
 // it as touch index 0 (multi-touch is a later phase).
 
@@ -974,10 +974,10 @@ pub fn getTouchId(index: u32) u64 {
     return 0;
 }
 
-// ── Android touch feed (called by the NativeActivity glue) ──────────
+// ── Android touch feed (called by the touch listener) ──────────────
 //
-// These are the entry points `src/android_app.zig` calls from the glue's
-// input callback. They only mutate state — the per-frame edge derivation
+// These are the entry points `src/android_events.zig` calls from its
+// `core.android` listener. They only mutate state — the per-frame edge derivation
 // (press/release on mouse button 0, mouse-position mirroring) happens in
 // `newFrame`. Off Android they're inert (state is never read) but kept
 // un-gated so the symbol is always present for the shell to reference.
@@ -1021,7 +1021,7 @@ pub fn clearTouch() void {
     android_touch_count = 0;
 }
 
-/// True while an imgui text field has focus, so the Android shell shows the
+/// True while an imgui text field has focus, so the Android runtime shows the
 /// on-screen keyboard. Always false without the imgui bridge.
 pub fn wantsTextInput() bool {
     if (comptime !gui_enabled) return false;
@@ -1042,8 +1042,8 @@ pub fn applyAndroidTextKey(keycode: i32, meta: i32, down: bool) bool {
     return true;
 }
 
-/// What the Android on-screen keyboard typed (`labelle_android.text_input
-/// .poll`): each code point to imgui's text input, and each `backspace`
+/// What the Android on-screen keyboard typed (labelle-android's
+/// `text_input.poll`, through the runtime's `TextInputSource`): each code point to imgui's text input, and each `backspace`
 /// entry (any negative one) as a Backspace press and release.
 pub fn applyAndroidTypedText(entries: []const i32) void {
     if (comptime !gui_enabled) return;
@@ -1064,12 +1064,18 @@ pub fn applyAndroidTypedText(entries: []const i32) void {
 /// engine's immersive mode can reach the running ANativeActivity / InputManager
 /// without core/engine linking any backend symbol directly. See `android.zig`.
 //
-// Android-only: the adapter imports `labelle-core` (for `AndroidBackendContext`)
-// and binds the shell's `labelle_bgfx_get_native_activity` C symbol, neither of
-// which is wired into the input module on desktop. Gate the re-export so
-// `android.zig` is only analyzed on Android (where `build.zig` wires core in);
-// on other targets it resolves to an empty namespace and is never compiled.
+// Android-only: the adapter binds labelle-android's runtime export
+// `labelle_platform_get_native_activity`, which only an Android game links.
+// Gate the re-export so `android.zig` is only analyzed on Android; on other
+// targets it resolves to an empty namespace and is never compiled.
 pub const android = if (is_android)
     @import("android.zig")
+else
+    struct {};
+
+/// The touch / text `core.android` listener (labelle-bgfx#303), registered by
+/// the generated bgfx-Android `android_main`. Android-only, like `android`.
+pub const android_events = if (is_android)
+    @import("android_events.zig")
 else
     struct {};
