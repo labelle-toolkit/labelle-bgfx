@@ -527,6 +527,9 @@ pub fn build(b: *std.Build) void {
         });
         window_mod.linkSystemLibrary("android", .{});
         window_mod.linkSystemLibrary("log", .{});
+        // The renderer hooks pause and resume the audio output with the app
+        // (labelle-bgfx#315). Android only: desktop has no app pause.
+        window_mod.addImport("audio", audio_mod);
     }
 
     // ── Re-export native artifacts so consumers can link them ───────

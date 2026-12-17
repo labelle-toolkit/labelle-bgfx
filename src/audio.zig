@@ -113,6 +113,33 @@ pub fn deviceFramesMixed() u64 {
     return Audio.deviceFramesMixed();
 }
 
+/// Whether `pauseOutput` stopped a running device, so `resumeOutput` only
+/// reopens one the app had (labelle-bgfx#315).
+var output_paused: std.atomic.Value(bool) = .init(false);
+
+/// The app left the foreground: stop the output device so nothing keeps
+/// playing in the background. The mixer keeps every loaded sound and each
+/// music stream's position and play state; music only advances in the device
+/// callback, so it picks up where it stopped. A device that was never started
+/// is left alone. Android only (the provider's AAudio stream); a no-op
+/// elsewhere.
+pub fn pauseOutput() void {
+    if (comptime !is_android) return;
+    if (Audio.deviceFramesMixed() == 0) return;
+    if (output_paused.swap(true, .acq_rel)) return;
+    device_backend.stop();
+    std.log.info("[audio] output paused with the app", .{});
+}
+
+/// The app is back in the foreground: restart the device `pauseOutput`
+/// stopped. Android only; a no-op elsewhere.
+pub fn resumeOutput() void {
+    if (comptime !is_android) return;
+    if (!output_paused.swap(false, .acq_rel)) return;
+    Audio.ensureInit();
+    std.log.info("[audio] output resumed with the app", .{});
+}
+
 /// Stop and close the playback device, then free all loaded PCM. Must be called
 /// by the host on shutdown. The shared mixer's `deinit` stops the device (which
 /// joins the audio thread on desktop) before freeing the slots.
