@@ -816,6 +816,14 @@ fn depActivateStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.
     return run;
 }
 
+/// The name the emcc link step is created with. labelle-web's platform hook
+/// finds the link by this name to add plugin JavaScript (`--js-library` /
+/// `--pre-js`, labelle-web#61), so it is part of the platform provider
+/// contract: changing it would make builds with plugin JavaScript fail. Zig
+/// renames the step to `emcc (<output file>)` once it gets its output
+/// argument; labelle-web accepts that form too.
+pub const emcc_step_name = "emcc";
+
 /// Reconstruction of the emcc link step using only `std.Build` + the emsdk
 /// dependency (as labelle-wgpu's hook does). Builds the `emcc` shell-out that links
 /// `lib_main` + the `bgfx` archive into the `.html`/`.wasm`/`.js` module and
@@ -826,7 +834,7 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     // step-execution time — NOT eagerly at build-configuration time. `Run.create`
     // + `addFileArg` is the lazy-safe form; the step name "emcc" also hides the
     // resolved path in the log. labelle-wgpu's hook does the same.
-    const emcc = std.Build.Step.Run.create(b, "emcc");
+    const emcc = std.Build.Step.Run.create(b, emcc_step_name);
     const em = emTool(b, options.emsdk, "emcc");
     emcc.addFileArg2(em.exe, .{});
     // Run under the SAME emsdk's `.emscripten` (#161): an inherited EM_CONFIG
@@ -979,6 +987,10 @@ test "emLinkStep typechecks against std.Build" {
     // Taking its address forces full analysis here. (`post_wire` can't be
     // referenced: its `b.dependency` needs the build runner as the root.)
     _ = &emLinkStep;
+}
+
+test "the emcc link step keeps the name labelle-web's link stage finds (labelle-web#61)" {
+    try std.testing.expectEqualStrings("emcc", emcc_step_name);
 }
 
 test "HOOK_ABI_VERSION is 2 (matches manifest_v2)" {
