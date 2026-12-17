@@ -19,8 +19,8 @@ const texture = @import("../gfx/texture.zig");
 const state = @import("../gfx/state.zig");
 const fit = @import("fit.zig");
 const types = @import("../gfx/types.zig");
-const planes = @import("labelle_android").video.planes;
-const yuv = @import("labelle_android").video.yuv;
+const planes = @import("labelle-core").video_frames.planes;
+const yuv = @import("labelle-core").video_frames.yuv;
 const yuv_path = @import("yuv_path.zig");
 const yuv_uniform = @import("yuv_uniform.zig");
 

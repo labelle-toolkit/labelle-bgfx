@@ -428,17 +428,18 @@ pub fn build(b: *std.Build) void {
     // Shared Android platform services (labelle-bgfx#149 phase 1): launch
     // intent extras → env, the `android:debuggable` query, the #127 window
     // relayout, the AAudio output device (#306) and the MediaCodec video +
-    // audio-track decoders (FP#549) with the pure `yuv`/`planes` helpers the
-    // desktop decoder shares, as the ONE named module `labelle_android`. The
+    // audio-track decoders (FP#549), as the ONE named module
+    // `labelle_android`. (The pure `yuv`/`planes` helpers now come from
+    // `labelle-core.video_frames`, #302.) The
     // package compiles its own JNI C against the NDK sysroot it resolves
     // itself and links `libaaudio` + `libmediandk`, so nothing here
     // `addCSourceFile`s or links for it. Eager dependency: fetched on every
     // target (tiny), imported by `gfx` (video), `audio` and `android_app`.
     const android_dep = b.dependency("labelle_android", .{ .target = target, .optimize = optimize });
     const labelle_android_mod = android_dep.module("labelle_android");
-    // `gfx.zig`'s `AndroidVideoDecoder` + `video/{backend,desktop,player}.zig`
-    // reach `labelle_android.video` on every non-wasm target (the desktop
-    // decoder uses its `yuv`/`planes`; the Android one is comptime-gated).
+    // Only Android code paths reference it (`gfx.zig`'s `AndroidVideoDecoder`
+    // and `video/backend.zig` are comptime-gated, #302). The import stays
+    // wired until the provider cutover removes the pin (#303).
     gfx_mod.addImport("labelle_android", labelle_android_mod);
 
     // labelle-core, imported on EVERY target so `src/input.zig` can prove it
@@ -1392,9 +1393,6 @@ pub fn build(b: *std.Build) void {
         });
         font_test_mod.addImport("zbgfx", zbgfx_mod);
         font_test_mod.addImport("labelle-core", core_mod);
-        // gfx.zig's test probes analyse `video/player.zig`, whose GPU state
-        // now carries the `labelle_android` colour matrix (#155).
-        font_test_mod.addImport("labelle_android", labelle_android_mod);
         font_test_mod.addIncludePath(b.path("src"));
         addStbBindings(b, font_test_mod, target, optimize, &.{}, null);
         font_test_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = &.{} });
@@ -1443,11 +1441,14 @@ pub fn build(b: *std.Build) void {
     // installs one and asserts the run does not skip, so "green" cannot mean
     // "skipped everywhere".
     //
-    // `desktop.zig` imports `labelle_android.video.{yuv,planes}` (#149 phase
-    // 1d), so this host-pinned root needs a HOST-resolved instance of the
-    // package (the main `labelle_android_mod` is resolved for the build
-    // target; mixing them into one root would be two module instances).
-    const labelle_android_host_dep = b.dependency("labelle_android", .{ .target = host_target, .optimize = optimize });
+    // `desktop.zig` imports `labelle-core.video_frames.{yuv,planes}` (#302),
+    // so this host-pinned root needs a HOST-resolved core instance (the main
+    // `core_mod` is resolved for the build target). No labelle-android.
+    const core_host_mod = b.createModule(.{
+        .root_source_file = core_mod.root_source_file,
+        .target = host_target,
+        .optimize = optimize,
+    });
     const desktop_video_run = b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/video/desktop.zig"),
@@ -1456,7 +1457,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         }),
     });
-    desktop_video_run.root_module.addImport("labelle_android", labelle_android_host_dep.module("labelle_android"));
+    desktop_video_run.root_module.addImport("labelle-core", core_host_mod);
     const desktop_video_run_step = b.addRunArtifact(desktop_video_run);
     // The outcome depends on an input the build cache cannot see: whether an
     // `ffmpeg` is on PATH (the test skips itself without one). Zig 0.17 caches
@@ -1469,7 +1470,7 @@ pub fn build(b: *std.Build) void {
 
     // GPU-YUV matrix selection (`video/yuv_uniform.zig`, labelle-bgfx#155):
     // pure ColorSpace → `fs_yuv` uniform math, host-run against the same
-    // host-resolved `labelle_android` instance. Its own root because the
+    // host-resolved core instance. Its own root because the
     // player/gfx re-exports never collect this file's tests.
     const yuv_uniform_run = b.addTest(.{
         .root_module = b.createModule(.{
@@ -1478,7 +1479,7 @@ pub fn build(b: *std.Build) void {
             .optimize = optimize,
         }),
     });
-    yuv_uniform_run.root_module.addImport("labelle_android", labelle_android_host_dep.module("labelle_android"));
+    yuv_uniform_run.root_module.addImport("labelle-core", core_host_mod);
     test_step.dependOn(&b.addRunArtifact(yuv_uniform_run).step);
 
     // Mid-clip GPU-YUV → CPU path decision (`video/yuv_path.zig`,
@@ -1897,11 +1898,6 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     });
     gfx_mod.addImport("zbgfx", zbgfx_mod);
     gfx_mod.addImport("labelle-core", core_mod);
-    // labelle-android (#149 phase 1d): gfx.zig's video aliases are `struct {}`
-    // on wasm, so the import is never analyzed here — wired anyway so the
-    // module graph is uniform with the desktop/Android `build()` above.
-    const android_dep = b.dependency("labelle_android", .{ .target = target, .optimize = optimize });
-    gfx_mod.addImport("labelle_android", android_dep.module("labelle_android"));
     gfx_mod.addIncludePath(b.path("src"));
     // Package (or overridden) emscripten sysroot for stb_image's `<stdlib.h>` etc.
     gfx_mod.addSystemIncludePath(emsdk_sysroot_lp);
