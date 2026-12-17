@@ -605,6 +605,12 @@ jobs:
           if grep -nE '@import\("persistent_storage"\)' src/gfx.zig; then
             echo "FAIL: gfx.zig still re-exports storage bindings"; exit 1
           fi
+          # A wasm game that opens storage without the provider must fail to
+          # compile with the migration message, not report Unavailable at
+          # runtime.
+          if ! grep -qE 'pub const PersistentStorage = if \(is_wasm\) @compileError\(' src/gfx.zig; then
+            echo "FAIL: gfx.PersistentStorage on wasm is not the migration @compileError"; exit 1
+          fi
           echo "ok: bgfx builds for the web without labelle-web"
       # labelle-bgfx#163: the hook's emcc link (`backend.hook.zig` emLinkStep,
       # the code a generated game runs) must activate the emsdk DEPENDENCY
