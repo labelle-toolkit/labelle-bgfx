@@ -4,11 +4,12 @@
 /// management that this file used to reimplement (~580 lines) now live in the
 /// shared `labelle-audio` package. This file is a thin adapter:
 ///
-///   * It instantiates `labelle_audio.Mixer(device_backend)`, where
-///     `device_backend` is bgfx's real OS playback device (miniaudio on
-///     desktop and in the browser, AAudio on Android) selected at comptime. Those device modules
-///     satisfy the shared `DeviceSink` contract (`ensureStarted`/`stop`/
-///     `framesMixed`), so the shared mixer drives them directly.
+///   * It instantiates `labelle_audio.Mixer(OutputDevice)`. `OutputDevice` is
+///     bgfx's real OS playback device (miniaudio on desktop and in the
+///     browser) selected at comptime; on Android it is the AAudio device
+///     wrapped in `Gated`, which keeps it stopped while the app is in the
+///     background (#315, see `Gated`). Both satisfy the shared `DeviceSink`
+///     contract (`ensureStarted`/`stop`/`framesMixed`).
 ///   * Every `pub fn` below forwards to `Audio.*`, preserving bgfx's public
 ///     audio API names + signatures verbatim (the engine/assembler call them by
 ///     name).
@@ -21,9 +22,9 @@
 ///     OGG via stb_vorbis, WAV) resampled to the device's 48 kHz (#213).
 ///
 /// Thread-safety, the #298 unload/mix UAF fix, the spinlock, mono→stereo
-/// duplication, and the device-less Android behaviour are all provided by the
-/// shared mixer (see `labelle-audio/src/mixer.zig`); nothing about that
-/// behaviour changes here.
+/// duplication, and the device-less Android behaviour are provided by the
+/// shared mixer (see `labelle-audio/src/mixer.zig`). The one addition here is
+/// `Gated` on Android: its own lock and the app's pause state.
 ///
 /// Android (#306): the AAudio device backend is selected by the same comptime
 /// `is_android` switch as before, so `miniaudio.h` is never seen on Android and
@@ -67,7 +68,114 @@ comptime {
 /// Owns WAV decode + slot arrays + the spinlock + the full AudioInterface
 /// surface; the public fns below forward to it.
 // Unit tests advance playback manually; a real callback would race EOF assertions.
-const Audio = labelle_audio.Mixer(if (builtin.is_test) labelle_audio.NullSink else device_backend);
+const Audio = labelle_audio.Mixer(if (builtin.is_test) labelle_audio.NullSink else OutputDevice);
+
+/// The device the mixer drives. On Android it is AAudio behind `Gated`, so
+/// the app's pause holds no matter which mixer entry point runs next;
+/// elsewhere it is the device itself.
+const OutputDevice = if (is_android) AppGate else device_backend;
+const AppGate = Gated(device_backend);
+
+/// A `DeviceSink` that keeps `Inner` stopped while the app is in the
+/// background (labelle-bgfx#315).
+///
+/// Every mixer entry point (`playSound`, `playMusic`, every `load*`, and the
+/// `loadMusicAssetAsync` worker thread, which runs on its own schedule) calls
+/// `ensureStarted` first. On AAudio, `ensureStarted` after `stop()` opens a
+/// new stream. So a pause that only stopped the device lasted until the next
+/// such call: a music decode finishing in the background brought the sound
+/// back. Here `ensureStarted` only records the callback while paused, and
+/// `resumeApp` is the one way back.
+///
+/// The pause is recorded even when no audio was requested yet: Home during
+/// a loading screen pauses before the scene's first audio call, and the
+/// first `load*`/`play*` that then runs in the background must not open the
+/// device either. It only records the callback, and the resume starts it.
+///
+/// One `std.Io.Mutex` serialises the `Inner` calls, so `stop()` from the
+/// app thread never interleaves with an `ensureStarted` from a worker. The
+/// lock is held across `Inner.stop()` (which joins the device thread) and
+/// `Inner.ensureStarted()` (which, on AAudio, opens and starts a stream: an
+/// IPC call to the audio server), so a waiter can wait that long; it blocks
+/// on a futex rather than spinning. Same lock and `Io` as the AAudio device
+/// in labelle-android.
+fn Gated(comptime Inner: type) type {
+    return struct {
+        pub const sample_format = labelle_audio.device_sink.sampleFormatOf(Inner);
+        const Callback = labelle_audio.device_sink.MixCallbackFor(sample_format);
+
+        var mutex: std.Io.Mutex = .init;
+        var paused: bool = false;
+        /// The callback of the last `ensureStarted`, i.e. "the app asked for
+        /// a device". Without one a pause has nothing to stop and a resume
+        /// nothing to start. `stop()` clears it, so a pause/resume after
+        /// shutdown does not reopen the device.
+        var callback: ?Callback = null;
+
+        fn io() std.Io {
+            return std.Io.Threaded.global_single_threaded.io();
+        }
+        fn acquire() void {
+            mutex.lockUncancelable(io());
+        }
+        fn release() void {
+            mutex.unlock(io());
+        }
+
+        pub fn ensureStarted(cb: Callback) void {
+            acquire();
+            defer release();
+            callback = cb;
+            if (!paused) Inner.ensureStarted(cb);
+        }
+
+        pub fn stop() void {
+            acquire();
+            defer release();
+            callback = null;
+            Inner.stop();
+        }
+
+        pub fn framesMixed() u64 {
+            return Inner.framesMixed();
+        }
+
+        /// Enter the background: from now on nothing starts the device until
+        /// `resumeApp`. Returns whether this call stopped a device: false if
+        /// already paused, or if no audio was requested yet (the pause is
+        /// still recorded).
+        pub fn pauseApp() bool {
+            acquire();
+            defer release();
+            if (paused) return false;
+            paused = true;
+            if (callback == null) return false;
+            // Idempotent, so a stream that is still opening (or whose open
+            // failed and is being retried) is stopped too.
+            Inner.stop();
+            return true;
+        }
+
+        /// Leave the background. Starts the device if audio was requested,
+        /// before or during the pause; returns whether it did.
+        pub fn resumeApp() bool {
+            acquire();
+            defer release();
+            if (!paused) return false;
+            paused = false;
+            const cb = callback orelse return false;
+            Inner.ensureStarted(cb);
+            return true;
+        }
+
+        /// Test hook: forget all state.
+        fn reset() void {
+            mutex = .init;
+            paused = false;
+            callback = null;
+        }
+    };
+}
 
 // Contract-version tags (labelle-assembler#453 item 1). The assembler emits
 // directional `@compileError` version asserts in the generated game's main.zig
@@ -113,31 +221,23 @@ pub fn deviceFramesMixed() u64 {
     return Audio.deviceFramesMixed();
 }
 
-/// Whether `pauseOutput` stopped a running device, so `resumeOutput` only
-/// reopens one the app had (labelle-bgfx#315).
-var output_paused: std.atomic.Value(bool) = .init(false);
-
 /// The app left the foreground: stop the output device so nothing keeps
-/// playing in the background. The mixer keeps every loaded sound and each
-/// music stream's position and play state; music only advances in the device
-/// callback, so it picks up where it stopped. A device that was never started
-/// is left alone. Android only (the provider's AAudio stream); a no-op
-/// elsewhere.
+/// playing in the background, and keep it stopped (see `Gated`) until
+/// `resumeOutput`, whatever else calls into the mixer meanwhile. The mixer
+/// keeps every loaded sound and each music stream's position and play state;
+/// music only advances in the device callback, so it picks up where it
+/// stopped. A device the app never asked for is left alone. Android only (the
+/// provider's AAudio stream); a no-op elsewhere.
 pub fn pauseOutput() void {
-    if (comptime !is_android) return;
-    if (Audio.deviceFramesMixed() == 0) return;
-    if (output_paused.swap(true, .acq_rel)) return;
-    device_backend.stop();
-    std.log.info("[audio] output paused with the app", .{});
+    if (comptime !is_android or builtin.is_test) return;
+    if (AppGate.pauseApp()) std.log.info("[audio] output paused with the app", .{});
 }
 
 /// The app is back in the foreground: restart the device `pauseOutput`
 /// stopped. Android only; a no-op elsewhere.
 pub fn resumeOutput() void {
-    if (comptime !is_android) return;
-    if (!output_paused.swap(false, .acq_rel)) return;
-    Audio.ensureInit();
-    std.log.info("[audio] output resumed with the app", .{});
+    if (comptime !is_android or builtin.is_test) return;
+    if (AppGate.resumeApp()) std.log.info("[audio] output resumed with the app", .{});
 }
 
 /// Stop and close the playback device, then free all loaded PCM. Must be called
@@ -698,4 +798,119 @@ test "music loop control forwards to the shared mixer" {
     try testing.expect(!isMusicPlaying(id));
     try testing.expectEqual(@as(i16, 100), out[0]);
     try testing.expectEqual(@as(i16, 0), out[4]);
+}
+
+// ── The background gate (labelle-bgfx#315) ───────────────────────────
+
+const FakeSink = struct {
+    var started: u32 = 0;
+    var stopped: u32 = 0;
+    var running: bool = false;
+    pub fn ensureStarted(_: labelle_audio.MixCallback) void {
+        if (running) return;
+        running = true;
+        started += 1;
+    }
+    pub fn stop() void {
+        running = false;
+        stopped += 1;
+    }
+    pub fn framesMixed() u64 {
+        return 0;
+    }
+    fn reset() void {
+        started = 0;
+        stopped = 0;
+        running = false;
+    }
+};
+
+fn fakeMix(_: []i16, _: u8) void {}
+
+test "Gated: while paused, nothing restarts the device until the resume" {
+    const G = Gated(FakeSink);
+    G.reset();
+    FakeSink.reset();
+
+    G.ensureStarted(&fakeMix);
+    try std.testing.expect(FakeSink.running);
+
+    try std.testing.expect(G.pauseApp());
+    try std.testing.expect(!FakeSink.running);
+
+    // A worker finishing a decode, or a play call, while in the background.
+    G.ensureStarted(&fakeMix);
+    G.ensureStarted(&fakeMix);
+    try std.testing.expect(!FakeSink.running);
+    try std.testing.expectEqual(@as(u32, 1), FakeSink.started);
+
+    try std.testing.expect(G.resumeApp());
+    try std.testing.expect(FakeSink.running);
+    try std.testing.expectEqual(@as(u32, 2), FakeSink.started);
+}
+
+test "Gated: a pause before any audio stops nothing, and its resume starts nothing" {
+    const G = Gated(FakeSink);
+    G.reset();
+    FakeSink.reset();
+
+    try std.testing.expect(!G.pauseApp());
+    try std.testing.expect(!G.resumeApp());
+    try std.testing.expectEqual(@as(u32, 0), FakeSink.stopped);
+    try std.testing.expectEqual(@as(u32, 0), FakeSink.started);
+}
+
+test "Gated: a pause right after the first request stops the device, even with no frame mixed yet" {
+    const G = Gated(FakeSink);
+    G.reset();
+    FakeSink.reset();
+
+    G.ensureStarted(&fakeMix); // framesMixed() is still 0
+    try std.testing.expect(G.pauseApp());
+    try std.testing.expectEqual(@as(u32, 1), FakeSink.stopped);
+    try std.testing.expect(!FakeSink.running);
+}
+
+test "Gated: repeated pauses and resumes pair up" {
+    const G = Gated(FakeSink);
+    G.reset();
+    FakeSink.reset();
+
+    G.ensureStarted(&fakeMix);
+    try std.testing.expect(G.pauseApp());
+    try std.testing.expect(!G.pauseApp());
+    try std.testing.expectEqual(@as(u32, 1), FakeSink.stopped);
+    try std.testing.expect(G.resumeApp());
+    try std.testing.expect(!G.resumeApp());
+    try std.testing.expectEqual(@as(u32, 2), FakeSink.started);
+}
+
+test "Gated: a pause before any audio holds; a request in the background waits for the resume" {
+    // Home during a loading screen: the pause arrives before the scene's
+    // first audio call, and loading then finishes in the background.
+    const G = Gated(FakeSink);
+    G.reset();
+    FakeSink.reset();
+
+    try std.testing.expect(!G.pauseApp()); // nothing to stop yet
+    G.ensureStarted(&fakeMix); // first load*/play* while in the background
+    try std.testing.expect(!FakeSink.running);
+    try std.testing.expectEqual(@as(u32, 0), FakeSink.started);
+
+    try std.testing.expect(G.resumeApp());
+    try std.testing.expect(FakeSink.running);
+    try std.testing.expectEqual(@as(u32, 1), FakeSink.started);
+}
+
+test "Gated: after stop() (shutdown), a pause/resume does not reopen the device" {
+    const G = Gated(FakeSink);
+    G.reset();
+    FakeSink.reset();
+
+    G.ensureStarted(&fakeMix);
+    G.stop();
+    try std.testing.expect(!G.pauseApp());
+    try std.testing.expect(!G.resumeApp());
+    try std.testing.expect(!FakeSink.running);
+    try std.testing.expectEqual(@as(u32, 1), FakeSink.started);
 }
