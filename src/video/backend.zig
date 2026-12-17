@@ -29,10 +29,11 @@ const desktop = @import("desktop.zig");
 // (#149 phase 1d): `android.VideoDecoder.openFd` / `android_audio.decodeTrack`
 // call sites are unchanged. The AAssetManager open below (fd from the apk)
 // stays here until the phase-2 "asset access" service.
-const android = @import("labelle_android").video;
-const android_audio = android;
-
 const is_android = builtin.target.abi == .android or builtin.target.abi == .androideabi;
+// Only the Android build imports the platform decoder (#302); desktop and
+// shared paths never reference labelle-android.
+const android = if (is_android) @import("labelle_android").video else struct {};
+const android_audio = android;
 const Decoder = if (is_android) android.VideoDecoder else desktop.VideoDecoder;
 
 // Android asset access: the bgfx Android shell exposes the running

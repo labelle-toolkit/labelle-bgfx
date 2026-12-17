@@ -20,13 +20,14 @@
 //! Decoders WITHOUT colour metadata (desktop ffmpeg, web) keep BT.601 limited —
 //! exactly the constants the shader used before.
 //!
-//! Pure Zig (only `labelle_android.video`'s host-safe decls): host-tested.
+//! Pure Zig (only `labelle-core`'s `video_frames`, shared with the platform
+//! decoders, labelle-bgfx#302): host-tested.
 
 const std = @import("std");
-const android_video = @import("labelle_android").video;
+const video_frames = @import("labelle-core").video_frames;
 
-pub const Matrix = android_video.yuv.Matrix;
-pub const ColorSpace = android_video.ColorSpace;
+pub const Matrix = video_frames.yuv.Matrix;
+pub const ColorSpace = video_frames.ColorSpace;
 
 /// The two `fs_yuv` uniform vec4s: `[0]` = `u_yuvOffsetGain`, `[1]` =
 /// `u_yuvCoeffs` (see the module doc for the layout).
@@ -62,9 +63,19 @@ pub fn fromColorSpace(cs: ColorSpace, height: u32) Params {
 /// else the BT.601-limited default (desktop ffmpeg, web).
 pub fn matrixFor(comptime Decoder: type, decoder: *const Decoder, height: u32) Matrix {
     if (comptime @hasDecl(Decoder, "colorSpace")) {
-        return decoder.colorSpace().matrix(height);
+        return toMatrix(decoder.colorSpace().matrix(height));
     }
     return default_matrix;
+}
+
+/// A decoder's matrix as core's `Matrix`. A platform decoder that still
+/// carries its own copy of the type (labelle-android before it re-exports
+/// `core.video_frames`) returns a distinct but field-identical struct.
+fn toMatrix(m: anytype) Matrix {
+    if (@TypeOf(m) == Matrix) return m;
+    var out: Matrix = undefined;
+    inline for (std.meta.fields(Matrix)) |f| @field(out, f.name) = @field(m, f.name);
+    return out;
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────

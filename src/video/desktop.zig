@@ -16,10 +16,10 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-// Shared with the Android decoder via the labelle-android package (#149
-// phase 1d, D2): one copy of the YUV->RGBA and plane-tighten helpers.
-const yuv = @import("labelle_android").video.yuv;
-const planes = @import("labelle_android").video.planes;
+// Shared with the platform decoders through labelle-core (#302): one copy of
+// the YUV->RGBA and plane-tighten helpers, with no platform package import.
+const yuv = @import("labelle-core").video_frames.yuv;
+const planes = @import("labelle-core").video_frames.planes;
 
 extern "c" fn fread(ptr: [*]u8, size: usize, nmemb: usize, stream: *anyopaque) usize;
 extern "c" fn system(command: [*:0]const u8) c_int;
