@@ -4,11 +4,12 @@
 /// management that this file used to reimplement (~580 lines) now live in the
 /// shared `labelle-audio` package. This file is a thin adapter:
 ///
-///   * It instantiates `labelle_audio.Mixer(device_backend)`, where
-///     `device_backend` is bgfx's real OS playback device (miniaudio on
-///     desktop and in the browser, AAudio on Android) selected at comptime. Those device modules
-///     satisfy the shared `DeviceSink` contract (`ensureStarted`/`stop`/
-///     `framesMixed`), so the shared mixer drives them directly.
+///   * It instantiates `labelle_audio.Mixer(OutputDevice)`. `OutputDevice` is
+///     bgfx's real OS playback device (miniaudio on desktop and in the
+///     browser) selected at comptime; on Android it is the AAudio device
+///     wrapped in `Gated`, which keeps it stopped while the app is in the
+///     background (#315, see `Gated`). Both satisfy the shared `DeviceSink`
+///     contract (`ensureStarted`/`stop`/`framesMixed`).
 ///   * Every `pub fn` below forwards to `Audio.*`, preserving bgfx's public
 ///     audio API names + signatures verbatim (the engine/assembler call them by
 ///     name).
@@ -21,9 +22,9 @@
 ///     OGG via stb_vorbis, WAV) resampled to the device's 48 kHz (#213).
 ///
 /// Thread-safety, the #298 unload/mix UAF fix, the spinlock, mono→stereo
-/// duplication, and the device-less Android behaviour are all provided by the
-/// shared mixer (see `labelle-audio/src/mixer.zig`); nothing about that
-/// behaviour changes here.
+/// duplication, and the device-less Android behaviour are provided by the
+/// shared mixer (see `labelle-audio/src/mixer.zig`). The one addition here is
+/// `Gated` on Android: its own lock and the app's pause state.
 ///
 /// Android (#306): the AAudio device backend is selected by the same comptime
 /// `is_android` switch as before, so `miniaudio.h` is never seen on Android and
@@ -91,19 +92,19 @@ const AppGate = Gated(device_backend);
 /// first `load*`/`play*` that then runs in the background must not open the
 /// device either. It only records the callback, and the resume starts it.
 ///
-/// One spinlock (Zig 0.17 has no `std.Thread.Mutex`) serialises the
-/// `Inner` calls, so `stop()` from the app thread never interleaves with an
-/// `ensureStarted` from a worker. The lock is held across `Inner.stop()`
-/// (which joins the device thread) and `Inner.ensureStarted()` (which, on
-/// AAudio, opens and starts a stream: an IPC call to the audio server), so
-/// a waiter can wait that long. It spins briefly and then yields the CPU
-/// instead of burning a core.
+/// One `std.Io.Mutex` serialises the `Inner` calls, so `stop()` from the
+/// app thread never interleaves with an `ensureStarted` from a worker. The
+/// lock is held across `Inner.stop()` (which joins the device thread) and
+/// `Inner.ensureStarted()` (which, on AAudio, opens and starts a stream: an
+/// IPC call to the audio server), so a waiter can wait that long; it blocks
+/// on a futex rather than spinning. Same lock and `Io` as the AAudio device
+/// in labelle-android.
 fn Gated(comptime Inner: type) type {
     return struct {
         pub const sample_format = labelle_audio.device_sink.sampleFormatOf(Inner);
         const Callback = labelle_audio.device_sink.MixCallbackFor(sample_format);
 
-        var lock: std.atomic.Value(bool) = .init(false);
+        var mutex: std.Io.Mutex = .init;
         var paused: bool = false;
         /// The callback of the last `ensureStarted`, i.e. "the app asked for
         /// a device". Without one a pause has nothing to stop and a resume
@@ -111,24 +112,14 @@ fn Gated(comptime Inner: type) type {
         /// shutdown does not reopen the device.
         var callback: ?Callback = null;
 
-        /// Spins before a waiter starts yielding its time slice.
-        const spins_before_yield = 64;
-
+        fn io() std.Io {
+            return std.Io.Threaded.global_single_threaded.io();
+        }
         fn acquire() void {
-            while (lock.swap(true, .acquire)) {
-                var spins: u32 = 0;
-                while (lock.load(.monotonic)) {
-                    if (spins < spins_before_yield) {
-                        spins += 1;
-                        std.atomic.spinLoopHint();
-                    } else {
-                        std.Thread.yield() catch {};
-                    }
-                }
-            }
+            mutex.lockUncancelable(io());
         }
         fn release() void {
-            lock.store(false, .release);
+            mutex.unlock(io());
         }
 
         pub fn ensureStarted(cb: Callback) void {
@@ -179,7 +170,7 @@ fn Gated(comptime Inner: type) type {
 
         /// Test hook: forget all state.
         fn reset() void {
-            lock.store(false, .monotonic);
+            mutex = .init;
             paused = false;
             callback = null;
         }
