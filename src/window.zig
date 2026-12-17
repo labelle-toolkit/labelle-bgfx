@@ -518,11 +518,13 @@ fn androidSurfaceCreated(surface: core.platform.NativeSurface) void {
     const h = if (surface.height > 0) surface.height else android_default_height;
     initWindow(w, h, "labelle");
     std.log.info("bgfx: surface created {d}x{d}", .{ w, h });
+    androidResumed();
 }
 
 /// Tear bgfx down (programs first, then `bgfx.shutdown`) and forget the
 /// window before the provider frees it.
 fn androidSurfaceDestroyed() void {
+    androidPaused();
     teardownSurface();
     setAndroidNativeWindow(null);
     std.log.info("bgfx: shutdownPrograms + bgfx.shutdown (surface lost)", .{});
@@ -536,12 +538,31 @@ fn androidSurfaceResized(new_width: i32, new_height: i32) void {
     reconcileSurface("surface_resized");
 }
 
+/// The audio output follows the app (labelle-bgfx#315): it stops when the app
+/// leaves the foreground and starts again when it comes back, so music and
+/// sounds do not keep playing in the background.
+///
+/// The surface lifecycle drives it as well as `paused`/`resumed`. labelle-
+/// android 0.11 drops a resume that arrives before the surface is up (the
+/// usual order when returning from Home), so `core.platform` stays paused and
+/// then ignores every later pause too. The surface going away and coming back
+/// is reported every time.
+fn androidPaused() void {
+    @import("audio").pauseOutput();
+}
+
+fn androidResumed() void {
+    @import("audio").resumeOutput();
+}
+
 /// What the generated bgfx-Android `android_main` registers with
 /// `core.platform.setRendererHooks` before handing the loop to the runtime.
 pub const android_renderer_hooks: core.platform.RendererHooks = .{
     .surface_created = &androidSurfaceCreated,
     .surface_destroyed = &androidSurfaceDestroyed,
     .surface_resized = &androidSurfaceResized,
+    .paused = &androidPaused,
+    .resumed = &androidResumed,
 };
 
 pub fn setConfigFlags(flags: ConfigFlags) void {
