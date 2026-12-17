@@ -175,11 +175,15 @@ init path treats an actual renderer without shipped shader variants as an init
 failure: only Metal, Vulkan, OpenGLES and OpenGL have them. macOS, Android and
 web keep bgfx's internal fallback.
 
-## Shared gamepad and Android packages
+## Gamepads
 
-The desktop/Android gamepad sources are versioned packages this backend depends
-on (not vendored): [`labelle-sdl-gamepad`](https://github.com/labelle-toolkit/labelle-sdl-gamepad)
-and [`labelle-android-gamepad`](https://github.com/labelle-toolkit/labelle-android-gamepad).
+This backend has no gamepad code. A game that wants controllers declares the
+[`labelle-gamepad`](https://github.com/labelle-toolkit/labelle-gamepad) plugin.
+On Android, bgfx offers every `AInputEvent` to the listeners registered with
+`core.android` first (#293), which is how the plugin reads controllers.
+
+## Shared Android packages
+
 The generic Android services — launch-intent `LABELLE_*` extras → env
 (#139), the `android:debuggable` query (labelle-assembler#737), the
 stuck-window relayout (#127), the AAudio output device (#306) and the
@@ -286,8 +290,7 @@ coverage for game-authored effects belongs in the game integration suite.
 
 This branch needs the new core contract. Until a release containing it is pinned
 in `build.zig.zon`, pass `-Dcore-source=/path/to/labelle-core/src/root.zig` for local
-builds, or supply the generated game's unified core module. On Windows without an
-SDL2 SDK, add `-Dgamepad_enabled=false` for renderer-only validation.
+builds, or supply the generated game's unified core module.
 
 ## Material seam (curated per-draw effects, labelle-gfx#305)
 

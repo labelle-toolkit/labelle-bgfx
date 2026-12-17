@@ -59,16 +59,15 @@ fn androidLogFn(
     _ = __android_log_write(prio, "labelle", text);
 }
 
-// Android backend seam (#310 Stage 4). The engine's `src/android.zig` and
-// core's `gamepad_source/android.zig` no longer link any backend symbol
-// directly — they route their Android JNI calls (immersive mode + the
-// InputManager gamepad enumeration) through an `AndroidBackendContext` vtable
+// Android backend seam (#310 Stage 4). The engine's `src/android.zig` no
+// longer links any backend symbol directly — it routes its Android JNI calls
+// (immersive mode) through an `AndroidBackendContext` vtable
 // the active backend registers at startup (`registerAndroidBackend`). The bgfx
 // backend's adapter (`backends/bgfx/src/android.zig`, surfaced as
 // `backend_input.android`) builds that context from the bgfx NativeActivity
-// shell's stored `ANativeActivity*` (`labelle_bgfx_get_native_activity`) plus
-// the shared InputManager JNI glue. `gameInit` registers it once at startup,
-// before the first frame's gamepad poll.
+// shell's stored `ANativeActivity*` (`labelle_bgfx_get_native_activity`).
+// `gameInit` registers it once at startup. Gamepads come from the
+// labelle-gamepad plugin, through `core.android`.
 //
 // This replaces the previous compat shims (`sapp_android_get_native_-
 // activity`, inert `labelle_android_gamepad_init/_shutdown`): the `.so` now

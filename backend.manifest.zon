@@ -54,7 +54,7 @@
         // Emitted where the enum path calls
         //   renderSection(build_zig_tmpl, "backend_bgfx", ...).
         // Declares backend gfx/input/audio/window modules + bgfx/glfw
-        // artifacts and the sdl_gamepad core-unify override.
+        // artifacts and the core-unify override.
         .backend_dep = "build_fragments/backend_dep.txt",
         // Emitted where the enum path calls
         //   writeSection(build_zig_tmpl, "link_bgfx").
@@ -64,13 +64,13 @@
 
     // ── Section parameters ({{placeholder}}s the fragments need) ─────────────
     // The enum path passes a hardcoded struct to `renderSection`:
-    // `gamepad_enabled`, `gamepad_hidapi`, `gui_enabled`. (Note `gui_enabled`
+    // `gui_enabled`. (Note `gui_enabled`
     // is bgfx's spelling of the imgui-only predicate.) The splice computes
     // their values from cfg using the same predicates as the enum path and
     // feeds only the declared set.
     // `link_bgfx` takes no params (emitted verbatim).
     .params = .{
-        .backend_dep = .{ "gamepad_enabled", "gamepad_hidapi", "gui_enabled" },
+        .backend_dep = .{"gui_enabled"},
         .link = .{},
     },
 
@@ -93,9 +93,6 @@
     //                             `uploadCompressed` over src/gfx/astc.zig (ASTC
     //                             GPU-native upload, #340).
     //   - `.screenshots`        — src/window.zig `takeScreenshot`.
-    //   - `.gamepad_polling`    — src/input.zig exposes `isGamepadAvailable`/
-    //                             `isGamepadButtonDown`/`getGamepadAxisValue`
-    //                             (GLFW desktop + SDL HIDAPI + Android gamepad).
     //   - `.raw_gui_adapter`    — the labelle-imgui bgfx bridge: src/input.zig
     //                             forwards mouse/char input to the `imgui_bridge_*`
     //                             externs under `gui_enabled`, and the bridge
@@ -114,7 +111,6 @@
         .surface_loss,
         .compressed_textures,
         .screenshots,
-        .gamepad_polling,
         .raw_gui_adapter,
     },
 

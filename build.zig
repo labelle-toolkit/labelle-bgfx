@@ -13,10 +13,6 @@ const emsdk_source = @import("emsdk_source.zig");
 // `wasm-example-hook` step, so CI links through the SAME code a generated game
 // does (#161 EM_CONFIG pin, #163 dependency activation).
 const build_hook = @import("backend.hook.zig");
-// SDL2 link + the one-line "SDL2 not found" failure (labelle-cli#471 S2).
-const sdl2_link = @import("sdl2_link.zig");
-// Whether `LABELLE_SDL2_LIB` is honoured: Windows target + host, same arch.
-const sdl2_env = @import("sdl2_env.zig");
 // C header → Zig bindings. Zig 0.17 removed `@cImport`; translate-c is the
 // `translate_c` package now (Aro-based), driven from the build graph.
 const Translator = @import("translate_c").Translator;
@@ -102,44 +98,6 @@ fn addMiniaudioBindings(
     });
 }
 
-/// True when `t` is a native desktop OS (matches the shared sdl_gamepad source's
-/// comptime `is_desktop`): only there are the SDL `extern`s referenced and SDL
-/// must be linked. Android/iOS/wasm are excluded. Same as `targetIsDesktop` in
-/// labelle-wgpu's build.zig.
-fn targetIsDesktop(t: std.Target) bool {
-    if (t.abi == .android or t.abi == .androideabi) return false;
-    if (t.cpu.arch.isWasm()) return false;
-    return switch (t.os.tag) {
-        .macos, .windows, .linux => true,
-        else => false,
-    };
-}
-
-/// macOS Homebrew SDL2 library path for a NATIVE macOS host build (Zig does
-/// not search Homebrew by default). Returns null when cross-compiling or on
-/// Linux/Windows (system search resolves SDL2). No include path is needed —
-/// sdl_gamepad uses `extern fn`. Same as labelle-wgpu's `sdlLibPath`.
-fn sdlLibPath(b: *std.Build, target_os: std.Target.Os.Tag, host_os: std.Target.Os.Tag) ?[]const u8 {
-    if (target_os != .macos or host_os != .macos) return null;
-    if (dirExists(b, "/opt/homebrew/lib")) return "/opt/homebrew/lib";
-    if (dirExists(b, "/usr/local/lib")) return "/usr/local/lib";
-    return null;
-}
-
-/// Host filesystem probe at configure time. Zig 0.17 caches the configure
-/// result, so a probe whose answer shapes the graph has to be declared. The
-/// declared form (`b.dependOnDirectoryMetadata`) fails the configure with
-/// `FileSystemFailure` when the path does not exist, which is exactly the
-/// case being asked about, so the probe poisons the configure cache instead:
-/// build() runs again on the next `zig build`, as it did on every 0.16 build.
-fn dirExists(b: *std.Build, path: []const u8) bool {
-    b.graph.poisonCache();
-    // Reuse the build graph's `Io` rather than spinning up a fresh
-    // `std.Io.Threaded` (thread pool) per probe.
-    std.Io.Dir.accessAbsolute(b.graph.io, path, .{}) catch return false;
-    return true;
-}
-
 /// An environment variable the configure logic branches on. The configure
 /// cache key (Zig 0.17) holds the `-D` options and the target, NOT the
 /// environment, so a cached configuration would keep answering with the
@@ -169,12 +127,6 @@ fn depPathString(b: *std.Build, dep: *std.Build.Dependency, sub_path: []const u8
     return b.pathResolve(&.{ cwd, rel });
 }
 
-/// Whether `LABELLE_SDL2_LIB` is honoured for `target`: a Windows target on
-/// a Windows host of the same CPU arch (see `sdl2_env.honoursEnv`).
-fn honorSdl2Env(target: std.Target) bool {
-    return sdl2_env.honoursEnv(sdl2_env.Platform.of(target), sdl2_env.Platform.of(builtin.target));
-}
-
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -186,8 +138,8 @@ pub fn build(b: *std.Build) void {
     // epic labelle-bgfx#8, released in 0.4.x) ────────────────────────────────
     // Self-contained early branch so the DESKTOP + ANDROID graph below is
     // byte-unchanged (they never reach `buildWasm`; `is_wasm` is false for
-    // them). `buildWasm` mirrors the `is_android` carve-outs (no zglfw, no
-    // sdl_gamepad — both desktop-only — emsdk sysroot for the C compile) and
+    // them). `buildWasm` mirrors the `is_android` carve-outs (no zglfw, which
+    // is desktop-only; emsdk sysroot for the C compile) and
     // wires the full chain: the wasm/WebGL-capable zbgfx fork → a static Zig
     // lib → an `emcc` link that emits `zig-out/web/wasm_demo.{html,js,wasm}`.
     // A full labelle game builds+runs on bgfx/WebGL2 via the assembler's
@@ -198,17 +150,6 @@ pub fn build(b: *std.Build) void {
         return;
     }
 
-    // Desktop gamepad source toggle (core#28 slice 5); labelle-wgpu uses the
-    // same option names and defaults.
-    // When true (default, `.gamepad = .auto`), the shared windowless-SDL desktop
-    // gamepad source is wired into `input` and SDL2 is linked on desktop, so the
-    // input getters route through SDL's HIDAPI drivers (which decode Switch-mode
-    // Nintendo pads GLFW can't). When false (`.gamepad = .none`), the
-    // `sdl_gamepad` import is absent, no SDL2 is linked, and input.zig falls back
-    // to the GLFW desktop path (#315). The assembler forwards this from the
-    // generated build.zig via `b.dependency(..., .{ .gamepad_enabled = ... })`.
-    const gamepad_enabled = b.option(bool, "gamepad_enabled", "Wire the shared SDL desktop gamepad source + link SDL2 (default true; false = opt out, GLFW fallback)") orelse true;
-    const gamepad_hidapi = b.option(bool, "gamepad_hidapi", "Opt the SDL gamepad source into HIDAPI raw-HID decode (Switch/8BitDo); default false — HIDAPI per-connect init stalls the render thread for seconds on some platforms") orelse false;
     // When true, `input.zig` forwards the per-frame mouse/touch state to the
     // labelle-imgui bgfx bridge's `imgui_bridge_mouse_*` externs so Dear ImGui
     // widgets are interactive. OFF by default: those externs are only defined
@@ -334,39 +275,9 @@ pub fn build(b: *std.Build) void {
     // `stb_c` bindings.
     gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_truetype_impl.c"), .flags = &.{} });
 
-    // Shared windowless-SDL desktop gamepad source (core#28). One copy lives
-    // in `backends/sdl_gamepad/`; the desktop backends (bgfx, wgpu)
-    // route their gamepad state/hotplug through it so the Switch/8BitDo raw-HID
-    // handshake GLFW can't decode is handled once. Imported under the
-    // `sdl_gamepad` key by `input.zig`. We unify labelle-core onto it (it
-    // imports core under the `labelle_core` key) so the `GamepadEvent` types it
-    // returns are the SAME instance `input.zig` and the engine see — without
-    // this the `[]GamepadEvent` crossing the seam would not type-check.
-    // Gated on `gamepad_enabled` AND a desktop target: when opted out OR on a
-    // non-desktop target (Android/iOS/wasm), the sub-package is not resolved as
-    // a dependency, so nothing pulls SDL into the graph and we don't require
-    // `labelle_sdl_gamepad` to be staged where it's never used. (bgfx
-    // routes Linux desktop through SDL too — it has no
-    // labelle-core udev/evdev route wired into `input`; the GLFW path is the
-    // only non-SDL fallback, used on `.gamepad = .none`.)
-    const sdl_gp_mod: ?*std.Build.Module = if (gamepad_enabled and !is_android and targetIsDesktop(target.result)) blk: {
-        const sdl_gp_dep = b.dependency("labelle_sdl_gamepad", .{ .target = target, .optimize = optimize });
-        const m = sdl_gp_dep.module("sdl_gamepad");
-        // Standalone the backend's own core pin unifies; the generated build
-        // overrideImports the app's unified core onto this module (see the
-        // `.backend_bgfx` template section).
-        const core_dep = b.dependency("labelle_core", .{ .target = target, .optimize = optimize });
-        m.addImport("labelle_core", core_dep.module("labelle-core"));
-        break :blk m;
-    } else null;
-
-    // `build_options` carried into `input.zig` so its comptime gamepad routing
-    // knows whether `sdl_gamepad` was wired. When false, input.zig does NOT
-    // `@import("sdl_gamepad")` (the module is absent) and uses the GLFW path.
+    // `build_options` carried into `input.zig` (the imgui-bridge gate).
     // Mirrored on the host test module below.
     const input_opts = b.addOptions();
-    input_opts.addOption(bool, "gamepad_enabled", gamepad_enabled);
-    input_opts.addOption(bool, "gamepad_hidapi", gamepad_hidapi);
     input_opts.addOption(bool, "gui_enabled", gui_enabled);
 
     // ── Input backend module ────────────────────────────────────────
@@ -385,45 +296,6 @@ pub fn build(b: *std.Build) void {
     // 'build_options' and 'build_options0'").
     const input_opts_mod = input_opts.createModule();
     input_mod.addImport("build_options", input_opts_mod);
-    if (sdl_gp_mod) |m| input_mod.addImport("sdl_gamepad", m);
-
-    // Link SDL2 for the shared desktop gamepad source — DESKTOP targets only,
-    // and only when the gamepad source is wired (`gamepad_enabled`). The source
-    // gates every SDL `extern` behind a comptime desktop check, so
-    // Android/iOS/wasm builds reference no SDL symbols and pull no SDL. No
-    // `@cImport`/include path is needed (the source uses `extern fn`); only the
-    // link + (on macOS Homebrew) the library path matters. labelle-wgpu
-    // wires it the same way.
-    if (sdl_gp_mod != null) {
-        input_mod.link_libc = true;
-        if (sdlLibPath(b, target.result.os.tag, builtin.target.os.tag)) |p| {
-            input_mod.addLibraryPath(b.graph.cwdRelativePath(p));
-        }
-        // Windows: Zig has no default SDL2 search path for the MinGW
-        // (`windows-gnu`) toolchain, so honor `LABELLE_SDL2_LIB` — the dir
-        // holding the import lib (`libSDL2.dll.a`). `SDL2.dll` must be on PATH
-        // (or beside the exe) at runtime. Honoured only on a Windows host of
-        // the same CPU arch (`honorSdl2Env`); a cross-compile to Windows, to
-        // another OS or another arch, keeps Zig's default lookup.
-        // When SDL2 is missing there, the build fails with one line
-        // (`sdl2_link.missing_message`) instead of a linker error.
-        sdl2_link.link(b, input_mod, .{ .honor_env = honorSdl2Env(target.result) });
-    }
-
-    // Shared Android gamepad source (#310 Stage 4): the per-device STATE
-    // machine (`android_gamepad_state.zig`, #250) and the InputManager JNI
-    // DETECTION glue (`android_gamepad_jni.c`, #248), from the shared
-    // `../android_gamepad` sub-package. `input.zig` imports the
-    // state module under `android_gamepad` (mapping + quirk + per-device button/
-    // axis state) on every target — its Android-only `extern`/`@export` symbols
-    // are gated internally, so off Android nothing is referenced. On Android we
-    // also compile the JNI glue into THIS module (where the NDK sysroot/libc is
-    // wired by `addAndroidSysroot` below). The .c is `#ifdef __ANDROID__`-gated,
-    // so it emits an empty object off Android. We pull its source via
-    // `dep.path(...)` because cross-package `b.path("..")` is rejected by Zig
-    // 0.16.
-    const android_gp_dep = b.dependency("labelle_android_gamepad", .{ .target = target, .optimize = optimize });
-    input_mod.addImport("android_gamepad", android_gp_dep.module("android_gamepad"));
 
     // Shared Android platform services (labelle-bgfx#149 phase 1): launch
     // intent extras → env, the `android:debuggable` query, the #127 window
@@ -455,7 +327,6 @@ pub fn build(b: *std.Build) void {
         b.createModule(.{ .root_source_file = b.graph.cwdRelativePath(path), .target = target, .optimize = optimize })
     else
         core_dep.module("labelle-core");
-    if (sdl_gp_mod) |m| m.addImport("labelle_core", core_mod);
     input_mod.addImport("labelle-core", core_mod);
     // gfx.zig asserts the render contract (`core.assertBackend`) at comptime.
     gfx_mod.addImport("labelle-core", core_mod);
@@ -500,10 +371,6 @@ pub fn build(b: *std.Build) void {
         // sysroot wiring bgfx/bx/bimg use; safe because `ndk` is non-null on
         // Android. Must precede the C source add (see addAndroidSysroot).
         if (ndk != null) _ = labelle_android.addAndroidSysroot(b, input_mod, target);
-        input_mod.addCSourceFile(.{
-            .file = android_gp_dep.path("src/android_gamepad_jni.c"),
-            .flags = &.{},
-        });
     }
 
     // ── Audio backend module ────────────────────────────────────────
@@ -1296,22 +1163,6 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(emsdk_source_tests).step);
 
-    // SDL2 resolution + the one-line missing-SDL2 message (cli#471 S2);
-    // `sdl2-link-check` drives the real wiring (CI forces the missing case).
-    const sdl2_link_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("sdl2_link.zig"),
-        .target = host_target,
-        .optimize = optimize,
-    }) });
-    test_step.dependOn(&b.addRunArtifact(sdl2_link_tests).step);
-    const sdl2_env_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("sdl2_env.zig"),
-        .target = host_target,
-        .optimize = optimize,
-    }) });
-    test_step.dependOn(&b.addRunArtifact(sdl2_env_tests).step);
-    sdl2_link.addCheckStep(b, target, sdl_gp_mod != null, .{ .honor_env = honorSdl2Env(target.result) });
-
     // Run the gfx coordinate-math tests (#331). `gfx/state.zig` imports only
     // `types.zig` (pure), so it runs on the host independent of zbgfx — and
     // unlike the compile-only `gfx_tests` below, this EXECUTES the
@@ -1716,7 +1567,7 @@ pub fn build(b: *std.Build) void {
 ///     wasm32-emscripten; they live in emsdk's sysroot. Taken from a valid `EMSDK` when one is set, else from the
 ///     `emsdk` Zig package (#159, emsdk_source.zig); override with
 ///     `-Demsdk_sysroot`.
-///   * no zglfw and no sdl_gamepad (both desktop-only), matching the is_android
+///   * no zglfw (desktop-only), matching the is_android
 ///     carve-outs in `build()`.
 ///
 /// The load-bearing seam — resolving the zbgfx wasm/WebGL bgfx artifact + the
@@ -1928,22 +1779,18 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     } else |_| {}
 
     // ── Input backend module ────────────────────────────────────────
-    // No zglfw / no sdl_gamepad (both desktop-only) — src/input.zig comptime-gates
-    // every zglfw reference behind `no_glfw` (Android OR wasm) and stubs the
-    // getters, so the wasm example needs no input wiring. `android_gamepad` is
-    // imported on every target (its Android symbols are internally gated).
+    // No zglfw (desktop-only) — src/input.zig comptime-gates every zglfw
+    // reference behind `no_glfw` (Android OR wasm) and stubs the getters, so
+    // the wasm example needs no input wiring.
     // The manifest forwards `gui_enabled` on EVERY platform (base dep_option), so
     // the assembler-generated build.zig passes `-Dgui_enabled` even on wasm.
     // Declare it (defaults false) so the option resolves; forward it into the
-    // input module's imgui-bridge gate exactly as desktop/android do. gamepad_*
-    // stays desktop-only (no browser gamepad wiring yet). Note: imgui-on-wasm is
+    // input module's imgui-bridge gate exactly as desktop/android do. Note: imgui-on-wasm is
     // not wired yet — this accepts + threads the option so the graph builds with
     // gui_enabled=false; gui_enabled=true needs a follow-up imgui-on-emcc bridge.
     const gui_enabled = b.option(bool, "gui_enabled", "Forward mouse/touch input to the imgui bridge (default false)") orelse false;
 
     const input_opts = b.addOptions();
-    input_opts.addOption(bool, "gamepad_enabled", false);
-    input_opts.addOption(bool, "gamepad_hidapi", false);
     input_opts.addOption(bool, "gui_enabled", gui_enabled);
     const input_mod = b.addModule("input", .{
         .root_source_file = b.path("src/input.zig"),
@@ -1955,8 +1802,6 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     const input_opts_mod = input_opts.createModule();
     input_mod.addImport("build_options", input_opts_mod);
     input_mod.addImport("labelle-core", core_mod);
-    const android_gp_dep = b.dependency("labelle_android_gamepad", .{ .target = target, .optimize = optimize });
-    input_mod.addImport("android_gamepad", android_gp_dep.module("android_gamepad"));
 
     // ── Audio backend module (Web Audio on wasm) ────────────────────────
     // The manifest lists `audio` as a base module on EVERY platform, so the
