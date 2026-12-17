@@ -25,7 +25,7 @@
     //     `android` platform provider (`.platform_options` below).
     //
     // Core-diamond: bgfx-Android's `input` module imports `labelle-core` (HYPHEN
-    // key) directly for the `AndroidBackendContext` vtable (#310), handled
+    // key) directly for its `core.android` touch/text listener (#303), handled
     // generically by the `unifyCoreDiamond` walk rooted at `backend_input`
     // (design §5).
     //
