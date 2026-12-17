@@ -189,7 +189,8 @@ including BACK, before bgfx does.
 From 0.57.0, bgfx builds for Android only through the `android` platform
 provider, [`labelle-android`](https://github.com/labelle-toolkit/labelle-android)
 >= 0.11.0, with labelle-assembler >= 0.144.0 (platform provider contract v1,
-labelle-assembler#996). bgfx itself no longer depends on labelle-android, so
+labelle-assembler#996) and labelle-core >= 3.2.0 (`core.platform` and
+`core.android`; an older core stops the Android build with that message). bgfx itself no longer depends on labelle-android, so
 desktop and wasm builds never fetch it (#303).
 
 - **NDK.** The provider resolves the NDK. The assembler forwards what it found

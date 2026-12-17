@@ -10,7 +10,12 @@ const input = @import("input.zig");
 const core = @import("labelle-core");
 const android_touch = @import("android_touch.zig");
 
-const AInputEvent = core.android.AInputEvent;
+comptime {
+    if (!@hasDecl(core, "android") or !@hasDecl(core, "platform"))
+        @compileError("labelle-bgfx on Android needs labelle-core >= 3.2.0 (`core.android` and `core.platform`); set the project's .core_version to 3.2.0 or newer.");
+}
+
+const AInputEvent = if (@hasDecl(core, "android")) core.android.AInputEvent else opaque {};
 
 // ── AInputEvent types (android/input.h) ─────────────────────────────
 const AINPUT_EVENT_TYPE_KEY: i32 = 1;
