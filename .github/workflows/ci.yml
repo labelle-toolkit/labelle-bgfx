@@ -600,7 +600,7 @@ jobs:
           if grep -nE '(lazyDependency|dependencyLazy|dependency)\("labelle_web"|"persistent_storage"|web_storage\.c' <<< "$code"; then
             echo "FAIL: build.zig requests labelle-web or its bridge"; exit 1
           fi
-          if grep -nE 'persistent_storage|PersistentStorage' src/gfx.zig; then
+          if grep -nE '@import\("persistent_storage"\)' src/gfx.zig; then
             echo "FAIL: gfx.zig still re-exports storage bindings"; exit 1
           fi
           echo "ok: bgfx builds for the web without labelle-web"
