@@ -816,10 +816,12 @@ fn depActivateStep(b: *std.Build, emsdk: *std.Build.Dependency) *std.Build.Step.
     return run;
 }
 
-/// The name of the emcc link step. labelle-web's platform hook finds the link
-/// by this name to add plugin JavaScript (`--js-library` / `--pre-js`,
-/// labelle-web#61), so it is part of the platform provider contract: renaming
-/// the step would make builds with plugin JavaScript fail.
+/// The name the emcc link step is created with. labelle-web's platform hook
+/// finds the link by this name to add plugin JavaScript (`--js-library` /
+/// `--pre-js`, labelle-web#61), so it is part of the platform provider
+/// contract: changing it would make builds with plugin JavaScript fail. Zig
+/// renames the step to `emcc (<output file>)` once it gets its output
+/// argument; labelle-web accepts that form too.
 pub const emcc_step_name = "emcc";
 
 /// Reconstruction of the emcc link step using only `std.Build` + the emsdk
