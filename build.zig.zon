@@ -4,13 +4,8 @@
     .version = "0.58.0",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
-        // Browser persistent storage (IndexedDB bridge), wasm-only (lazy).
-        // Pinned to the labelle-web v0.6.0 release tag (the Zig 0.17.1 line).
-        .labelle_web = .{
-            .url = "https://github.com/labelle-toolkit/labelle-web/archive/refs/tags/v0.6.0.tar.gz",
-            .hash = "labelle_web-0.6.0-rzifm_arDABuY_cJQeYzFRbIB39DCCbv5THn-xbW24u5",
-            .lazy = true,
-        },
+        // No labelle-web pin: browser persistence comes from the project's Web
+        // platform provider, not the renderer (labelle-bgfx#304).
         // Pinned to specific commits — same class of fix as #146.
         // Bumping either dep requires the new hash: let `zig build` report it,
         // or run `zig fetch <new-url>` with ZIG_GLOBAL_CACHE_DIR pointed at a

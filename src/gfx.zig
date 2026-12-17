@@ -410,6 +410,19 @@ pub const PostPassUniforms = core.backend_contract.PostPassUniforms;
 const is_wasm = @import("builtin").target.cpu.arch.isWasm();
 pub const VideoPlayer = if (is_wasm) struct {} else @import("video/player.zig").Player;
 pub const DesktopVideoDecoder = if (is_wasm) struct {} else @import("video/desktop.zig").VideoDecoder;
+
+/// Browser storage moved to the project's Web platform provider (#304). The
+/// engine reads this decl only as its legacy lookup, when the game passes no
+/// provider bindings (`storage.Default(Backend)`, or `DefaultWith` with
+/// `.web_bindings = null`). On wasm that would mean no saves, so it is a
+/// compile error that says how to migrate. Native targets keep an empty
+/// struct, as before: the engine stores files there.
+pub const PersistentStorage = if (is_wasm) @compileError(
+    "labelle-bgfx >= 0.59.0 no longer ships browser storage (labelle-bgfx#304). " ++
+        "Add labelle-web >= 0.8.1 to the project's .plugins and generate with a labelle-assembler that has #998 and #1007; " ++
+        "the generated main.zig then declares `DefaultStorage` with the provider's bindings. " ++
+        "Call `@import(\"root\").DefaultStorage` instead of `engine.storage.Default(backend)`.",
+) else struct {};
 const is_android_target = @import("builtin").target.abi == .android or @import("builtin").target.abi == .androideabi;
 pub const AndroidVideoDecoder = if (is_android_target) @import("platform_provider").video.VideoDecoder else struct {};
 // VideoBackend satisfies core.VideoInterface: a name → player handle pool the
@@ -751,6 +764,3 @@ test "the physical surface is reachable from the module root" {
         }
     }
 }
-
-/// Optional persistent storage bindings; native file storage is engine-owned.
-pub const PersistentStorage = if (is_wasm) @import("persistent_storage") else struct {};

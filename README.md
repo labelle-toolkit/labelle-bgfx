@@ -184,6 +184,41 @@ On Android every `AInputEvent` goes to the listeners registered with
 text listener stays last (#303), so the plugin sees controller events,
 including BACK, before bgfx does.
 
+## Web: browser storage comes from the provider
+
+From 0.59.0, bgfx carries no browser persistence (#304). It no longer pins
+[`labelle-web`](https://github.com/labelle-toolkit/labelle-web) or compiles its
+IndexedDB bridge (`web_storage.c`). A wasm build of bgfx therefore never
+fetches labelle-web.
+
+A game that saves in the browser selects the Web platform provider instead:
+
+- labelle-web >= 0.8.1 as a project plugin. Its `wire` compiles the bridge
+  into the game once. 0.8.0 puts its bindings file in two modules of the
+  game, which then does not compile.
+- labelle-assembler with #998 and #1007 (after 0.145.0). The generated
+  `main.zig` declares `DefaultStorage` and hands it the provider's bindings.
+  0.144.0 and 0.145.0 forward this package's Android options to the wasm
+  provider, and the build does not configure.
+- labelle-engine >= 6.3.0 (`storage.DefaultWith`, engine#977).
+
+**Migrating a wasm game that saves.** Before 0.59.0, the engine found the
+bindings in `gfx.PersistentStorage`. A game that still relies on that (no Web
+provider, an assembler without #998, or a direct
+`engine.storage.Default(backend)` call) now fails to compile on wasm. The error
+names the fix, and saves are never dropped silently:
+
+1. Add `.{ .name = "web", .repo = "github.com/labelle-toolkit/labelle-web", .version = "0.8.1" }`
+   to `.plugins`.
+2. Use a labelle-assembler with #998 and #1007, and labelle-engine >= 6.3.0.
+3. Open storage through `@import("root").DefaultStorage.init(allocator, .{ .app_id = ... })`.
+   Keep the same `app_id`: the IndexedDB database name derives from it, so
+   existing browser saves stay readable.
+
+Games that do not save compile unchanged. Desktop and Android keep the engine's
+file storage. Older bgfx releases still work with an older assembler, and
+labelle-web skips its own bridge when such a bgfx already links one.
+
 ## Android: the platform provider
 
 From 0.57.0, bgfx builds for Android only through the `android` platform
