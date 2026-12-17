@@ -64,9 +64,13 @@
         // labelle-toolkit/zbgfx#17 (fork CI runs `zig build test`) and #18 (#185
         // follow-ups: a missing sRGB surface format falls back to linear with a
         // warning; surface-format queries are heap-allocated and handle VK_INCOMPLETE).
+        //
+        // labelle-assembler#833: repinned to fork main 02ce967 for
+        // labelle-toolkit/zbgfx#14, which defines NAN next to INFINITY on Darwin
+        // so bgfx builds on the macOS 27.2 SDK.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/99020e4ff45fec4465e4349103b47a17dec9b1a7.tar.gz",
-            .hash = "zbgfx-0.31.0-Sm4IxMkoNQdS5N9rh_T_pm7i3JBGF4NOqjnchhl9IJDX",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/02ce96736430b6a21b5d654b224e4cc9367b0124.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxLwqNQcBibsFYl6XPIV0_IwF-juu_Ym69pgeROeU",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
