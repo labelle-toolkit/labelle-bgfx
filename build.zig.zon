@@ -73,9 +73,14 @@
         // which chains VkPhysicalDeviceFragmentShadingRatePropertiesKHR only when the
         // device has VK_KHR_fragment_shading_rate (the Android emulator's gfxstream
         // aborted on it, so games could not start on Vulkan there).
+        //
+        // labelle-bgfx#324: repinned to labelle-toolkit/zbgfx#21, a merge of upstream
+        // cyberegoorg/zbgfx 313908b (bgfx API 178, zbgfx 0.32.0) into fork main.
+        // It keeps every fork patch above, #19 included: 313908b predates
+        // bkaradzic/bgfx 480b304, the upstream fix for bgfx#4236.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/271d5ba3d0cccccad32dd84518ec767ff2c2d597.tar.gz",
-            .hash = "zbgfx-0.31.0-Sm4IxBo-NQcjh_viz-c5Nd3g_g3wWLL_w-C7VCBMnq6I",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/12741637f5bc2d087ab8596c743e1f72449f0ed2.tar.gz",
+            .hash = "zbgfx-0.32.0-Sm4IxE4uPwf5wRBOk_T3bFDWx6OSaZcpkwj-7wfniZ_R",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
