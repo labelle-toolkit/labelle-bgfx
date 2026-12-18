@@ -21,16 +21,30 @@
 //!             `requestScreenShot(backbuffer, capture_path)` before the swap.
 //!   frame N+1 render thread: bgfx fulfils it through `bgfx_callback.screenShot`,
 //!             which spots `capture_path` and hands the pixels to `onCapture`
-//!             instead of writing a `.tga`. They are converted into `back`.
+//!             instead of writing a `.tga`. `onCapture` only COPIES the rows,
+//!             still in bgfx's layout, into `raw_in` and wakes the worker.
+//!   worker    the conversion worker takes `raw_in`, turns it into tightly
+//!             packed top-down RGBA8 IN PLACE, and only then swaps it in as
+//!             `back` (labelle-bgfx#300). It never writes into `back`, so a
+//!             finished frame stays publishable while the next one converts.
 //!   frame N+2 main thread: `frame()` swaps `back` and `front` and publishes
 //!             `front` through the vtable.
 //!
-//! `onCapture` runs on bgfx's RENDER thread while `frame()` runs on the main
-//! thread, so the buffers they share are guarded by a small spin lock. The
-//! render thread never allocates: the main thread sizes all three buffers when
-//! it (re)negotiates the stream. The render thread converts into its own
-//! `staging` buffer OUTSIDE the lock and only swaps it with `back` under it
-//! (labelle-bgfx#291), so `frame()` never spins for a whole conversion.
+//! Three threads share the buffers: bgfx's RENDER thread (`onCapture`), the
+//! conversion worker and the main thread (`frame()`). They are guarded by a
+//! small spin lock that is held only for flag checks and pointer swaps; every
+//! copy and conversion runs outside it, on a buffer its thread owns while a
+//! `*_busy` flag is set. No thread but the main one allocates: it sizes all
+//! four buffers when it (re)negotiates the stream.
+//!
+//! Why a worker (labelle-bgfx#300): bgfx's screenshot readback already stalls
+//! the render thread on the GPU, and converting BGRA to RGBA there made the
+//! stall about 5 ms longer at 4K. The render thread now only does a row copy;
+//! the conversion happens on the worker, off both the render and the main
+//! thread. The worker sleeps on a futex while there is nothing to convert. If
+//! it cannot be started, `frame()` converts on the main thread instead, the
+//! consumer side, so the preview keeps working; it is never done in the
+//! capture callback.
 //!
 //! Throttle (labelle-bgfx#291): every capture stalls the render thread on the
 //! GPU copy and makes bgfx allocate a whole frame, so captures are requested
@@ -41,7 +55,8 @@
 //! `publishFrameIOSurface` swizzles it to BGRA itself). bgfx hands over the
 //! backbuffer in the renderer's own layout — BGRA8 on Metal / Vulkan / D3D,
 //! RGBA8 on OpenGL, bottom-up when `yflip` — with a pitch that may be padded.
-//! `convertToRgba` turns either into the engine's format.
+//! `packRows` (render thread) and `toRgbaInPlace` (worker) turn either into the
+//! engine's format.
 //!
 //! Pure Zig with no bgfx import, so the whole state machine runs as a host
 //! unit test (`zig build test-preview-readback`).
@@ -95,50 +110,67 @@ const use_iosurface = builtin.target.os.tag == .macos;
 pub const max_captures_per_second = 30;
 const min_capture_interval_ns: i128 = std.time.ns_per_s / max_captures_per_second;
 
-/// Copy a bgfx capture into `dst` as tightly packed top-down RGBA8.
-///
-/// `src` holds `height` rows of `pitch` bytes (`pitch >= width * 4`); when
-/// `yflip` is set its first row is the image's BOTTOM row. `dst` must be
-/// exactly `width * height * 4` bytes. Returns false, leaving `dst` untouched,
-/// when the sizes don't add up.
-pub fn convertToRgba(
-    dst: []u8,
-    src: []const u8,
-    width: u32,
-    height: u32,
-    pitch: u32,
-    order: ChannelOrder,
-    yflip: bool,
-) bool {
+/// Turn a packed capture (`width * 4`-byte rows, as `packRows` leaves it)
+/// into top-down RGBA8 IN PLACE: swap R and B for a BGRA source, and reverse
+/// the row order when `yflip` says the first row is the image's BOTTOM row.
+/// An RGBA, top-down capture needs no work at all. Returns false, leaving
+/// `buf` untouched, when the sizes don't add up.
+pub fn toRgbaInPlace(buf: []u8, width: u32, height: u32, order: ChannelOrder, yflip: bool) bool {
     const row_bytes: usize = @as(usize, width) * 4;
     if (width == 0 or height == 0) return false;
-    if (dst.len != row_bytes * height) return false;
-    if (pitch < row_bytes) return false;
-    if (src.len < @as(usize, pitch) * (height - 1) + row_bytes) return false;
-
-    var y: usize = 0;
-    while (y < height) : (y += 1) {
-        const src_y = if (yflip) height - 1 - y else y;
-        const src_row = src[src_y * pitch ..][0..row_bytes];
-        const dst_row = dst[y * row_bytes ..][0..row_bytes];
-        switch (order) {
-            .rgba => @memcpy(dst_row, src_row),
-            .bgra => {
-                var i: usize = 0;
-                while (i < row_bytes) : (i += 4) {
-                    dst_row[i + 0] = src_row[i + 2];
-                    dst_row[i + 1] = src_row[i + 1];
-                    dst_row[i + 2] = src_row[i + 0];
-                    dst_row[i + 3] = src_row[i + 3];
-                }
-            },
-        }
+    if (buf.len != row_bytes * height) return false;
+    const bgra = order == .bgra;
+    if (!yflip) {
+        if (bgra) swizzleRow(buf);
+        return true;
     }
+    var top: usize = 0;
+    var bottom: usize = height - 1;
+    while (top < bottom) : ({
+        top += 1;
+        bottom -= 1;
+    }) {
+        const a = buf[top * row_bytes ..][0..row_bytes];
+        const b = buf[bottom * row_bytes ..][0..row_bytes];
+        if (bgra) swapRows(a, b, true) else swapRows(a, b, false);
+    }
+    if (top == bottom and bgra) swizzleRow(buf[top * row_bytes ..][0..row_bytes]);
     return true;
 }
 
-/// Spin lock for the buffers shared with the render thread. Held only for a
-/// row-by-row copy or a pointer swap. (Zig 0.17 has no `std.Thread.Mutex`, and
+/// R and B of every RGBA/BGRA pixel in `row`, 16 bytes (4 pixels) at a time.
+const swap_rb = [16]i32{ 2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15 };
+const identity16 = [16]i32{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+
+fn swizzleRow(row: []u8) void {
+    var i: usize = 0;
+    while (i + 16 <= row.len) : (i += 16) {
+        const v: @Vector(16, u8) = row[i..][0..16].*;
+        row[i..][0..16].* = @shuffle(u8, v, undefined, swap_rb);
+    }
+    while (i < row.len) : (i += 4) std.mem.swap(u8, &row[i], &row[i + 2]);
+}
+
+/// Exchange rows `a` and `b` (same length), swizzling both when `bgra`.
+fn swapRows(a: []u8, b: []u8, comptime bgra: bool) void {
+    const mask = if (bgra) swap_rb else identity16;
+    var i: usize = 0;
+    while (i + 16 <= a.len) : (i += 16) {
+        const va: @Vector(16, u8) = a[i..][0..16].*;
+        const vb: @Vector(16, u8) = b[i..][0..16].*;
+        a[i..][0..16].* = @shuffle(u8, vb, undefined, mask);
+        b[i..][0..16].* = @shuffle(u8, va, undefined, mask);
+    }
+    while (i < a.len) : (i += 4) {
+        const pa = a[i..][0..4].*;
+        const pb = b[i..][0..4].*;
+        a[i..][0..4].* = if (bgra) .{ pb[2], pb[1], pb[0], pb[3] } else pb;
+        b[i..][0..4].* = if (bgra) .{ pa[2], pa[1], pa[0], pa[3] } else pa;
+    }
+}
+
+/// Spin lock for the buffers shared between the threads. Held only for flag
+/// checks and pointer swaps; every copy and conversion runs outside it. (Zig 0.17 has no `std.Thread.Mutex`, and
 /// `std.Io.Mutex` needs an `Io` the render thread does not have.)
 const SpinLock = struct {
     locked: std.atomic.Value(bool) = .init(false),
@@ -168,19 +200,42 @@ var capture_wanted: bool = false;
 /// Null: none asked for since the stream was (re)negotiated.
 var last_request_ns: ?i128 = null;
 
-// ── State shared with the render thread (guarded by `shared_lock`) ─────
+// ── State shared between the threads (guarded by `shared_lock`) ───────
 var shared_lock: SpinLock = .{};
-/// The buffer `onCapture` writes into, sized `back_w * back_h * 4`.
-var back: []u8 = &.{};
+/// The negotiated stream size every buffer below is sized for (`w * h * 4`).
 var back_w: u32 = 0;
 var back_h: u32 = 0;
-/// `back` holds a finished capture that has not been published yet.
+/// A finished RGBA capture that has not been published yet. Only ever
+/// swapped (by the worker, or by `frame()`), never written in place, so it
+/// stays publishable while the worker converts the next capture.
+var back: []u8 = &.{};
 var back_ready: bool = false;
-/// The render thread's conversion buffer, the same size as `back`. Owned by
-/// the render thread while `render_busy` is set; the main thread only resizes
-/// or frees it once it is clear.
-var staging: []u8 = &.{};
+/// The render thread's copy of a capture, rows packed but still in bgfx's
+/// channel order and row direction (`raw_order`, `raw_yflip`). Written while
+/// `render_busy` is set; `raw_full` hands it to the worker.
+var raw_in: []u8 = &.{};
+var raw_full: bool = false;
+var raw_order: ChannelOrder = .rgba;
+var raw_yflip: bool = false;
 var render_busy: bool = false;
+/// The worker swaps `raw_in` with this buffer, converts it in place while
+/// `worker_busy` is set, then swaps it with `back`.
+var raw_work: []u8 = &.{};
+var worker_busy: bool = false;
+
+// ── Conversion worker ──────────────────────────────────────────────────
+/// Targets with no threads (single-threaded builds, wasm) never start the
+/// worker, so its futex code is not even compiled there; `frame()` converts
+/// instead.
+const worker_supported = !builtin.single_threaded and !builtin.target.cpu.arch.isWasm();
+var worker: ?std.Thread = null;
+/// Bumped whenever there is something for the worker to look at (a capture
+/// or a stop request); the worker sleeps on it as a futex.
+var work_seq: std.atomic.Value(u32) = .init(0);
+var worker_quit: std.atomic.Value(bool) = .init(false);
+/// Tests set this to convert on the main thread, deterministically, instead
+/// of starting the worker (the same path as a failed worker start).
+var inline_conversion: bool = builtin.is_test;
 /// Set once an unsupported capture format was reported (`noteUnsupportedFormat`).
 var unsupported_reported: std.atomic.Value(bool) = .init(false);
 
@@ -212,6 +267,9 @@ pub fn frame(width: i32, height: i32, now_ns: i128) void {
         stream_h = h;
         last_request_ns = null;
     }
+
+    // No worker: convert on this, the consumer, side (never in the callback).
+    if (worker == null) _ = convertPending();
 
     // Take the newest finished capture, if any.
     var have_frame = false;
@@ -259,37 +317,41 @@ fn throttleAllows(now_ns: i128) bool {
     return elapsed < 0 or elapsed >= min_capture_interval_ns;
 }
 
-/// Resize `front`, `back` and `staging` to `w * h * 4`. False (all buffers
-/// left empty) on allocation failure.
+/// Resize `front`, `back`, `raw_in` and `raw_work` to `w * h * 4`, and start
+/// the conversion worker if it is not running. False (all buffers left empty)
+/// on allocation failure.
 fn resizeBuffers(w: u32, h: u32) bool {
     const needed: usize = @as(usize, w) * @as(usize, h) * 4;
-    lockIdle();
-    defer shared_lock.unlock();
-    freeBuffersLocked();
-    const f = allocator.alloc(u8, needed) catch return false;
-    const b = allocator.alloc(u8, needed) catch {
-        allocator.free(f);
-        return false;
-    };
-    const st = allocator.alloc(u8, needed) catch {
-        allocator.free(f);
-        allocator.free(b);
-        return false;
-    };
-    front = f;
-    back = b;
-    staging = st;
-    back_w = w;
-    back_h = h;
+    {
+        lockIdle();
+        defer shared_lock.unlock();
+        freeBuffersLocked();
+        var bufs: [4][]u8 = undefined;
+        var n: usize = 0;
+        while (n < bufs.len) : (n += 1) {
+            bufs[n] = allocator.alloc(u8, needed) catch {
+                for (bufs[0..n]) |b| allocator.free(b);
+                return false;
+            };
+        }
+        front = bufs[0];
+        back = bufs[1];
+        raw_in = bufs[2];
+        raw_work = bufs[3];
+        back_w = w;
+        back_h = h;
+    }
+    startWorker();
     return true;
 }
 
-/// Take `shared_lock` once the render thread is not converting into
-/// `staging`, so the buffers can be freed or replaced. The wait is bounded by
-/// one conversion, and it only happens on a resize or at teardown.
+/// Take `shared_lock` once neither the render thread nor the worker is
+/// copying or converting, so the buffers can be freed or replaced. The wait is
+/// bounded by one copy or conversion, and only happens on a resize or at
+/// teardown.
 fn lockIdle() void {
     shared_lock.lock();
-    while (render_busy) {
+    while (render_busy or worker_busy) {
         shared_lock.unlock();
         std.atomic.spinLoopHint();
         shared_lock.lock();
@@ -297,15 +359,88 @@ fn lockIdle() void {
 }
 
 fn freeBuffersLocked() void {
-    if (front.len != 0) allocator.free(front);
-    if (back.len != 0) allocator.free(back);
-    if (staging.len != 0) allocator.free(staging);
-    front = &.{};
-    back = &.{};
-    staging = &.{};
+    for ([_]*[]u8{ &front, &back, &raw_in, &raw_work }) |buf| {
+        if (buf.len != 0) allocator.free(buf.*);
+        buf.* = &.{};
+    }
     back_w = 0;
     back_h = 0;
     back_ready = false;
+    raw_full = false;
+}
+
+/// The futex the worker sleeps on. Any `Io` reaches the same OS futex; the
+/// render thread and the worker have none of their own, so this uses the
+/// process-wide one.
+fn futexIo() std.Io {
+    return std.Io.Threaded.global_single_threaded.io();
+}
+
+fn startWorker() void {
+    if (comptime !worker_supported) return;
+    if (worker != null or inline_conversion) return;
+    worker_quit.store(false, .release);
+    worker = std.Thread.spawn(.{}, workerMain, .{}) catch null;
+}
+
+fn stopWorker() void {
+    if (comptime !worker_supported) return;
+    const t = worker orelse return;
+    worker_quit.store(true, .release);
+    wakeWorker();
+    t.join();
+    worker = null;
+}
+
+fn wakeWorker() void {
+    if (comptime !worker_supported) return;
+    _ = work_seq.fetchAdd(1, .release);
+    futexIo().futexWake(u32, &work_seq.raw, 1);
+}
+
+fn workerMain() void {
+    while (true) {
+        const seen = work_seq.load(.acquire);
+        if (worker_quit.load(.acquire)) return;
+        if (convertPending()) continue;
+        futexIo().futexWaitUncancelable(u32, &work_seq.raw, seen);
+    }
+}
+
+/// Convert the pending raw capture, if there is one, and make it the newest
+/// publishable frame. Runs on the worker, or on the main thread when there is
+/// no worker. True when it took a capture.
+///
+/// The conversion happens in place in `raw_work`; `back` is only swapped,
+/// under the lock, once the new frame is complete. A finished but unpublished
+/// frame therefore stays in `back` (and publishable) for the whole conversion,
+/// and is replaced only by a newer finished one.
+fn convertPending() bool {
+    shared_lock.lock();
+    if (!raw_full or worker_busy) {
+        shared_lock.unlock();
+        return false;
+    }
+    std.mem.swap([]u8, &raw_in, &raw_work);
+    raw_full = false;
+    const order = raw_order;
+    const yflip = raw_yflip;
+    const w = back_w;
+    const h = back_h;
+    const buf = raw_work;
+    worker_busy = true;
+    shared_lock.unlock();
+
+    const ok = toRgbaInPlace(buf, w, h, order, yflip);
+
+    shared_lock.lock();
+    defer shared_lock.unlock();
+    worker_busy = false;
+    if (ok) {
+        std.mem.swap([]u8, &raw_work, &back);
+        back_ready = true;
+    }
+    return true;
 }
 
 /// Consumed by `window.endFrame`: true when this frame should queue a
@@ -316,12 +451,12 @@ pub fn takeCaptureRequest() bool {
     return wanted;
 }
 
-/// Render-thread side: store a fulfilled preview capture. A capture whose size
-/// no longer matches the negotiated stream (a resize in flight) is dropped.
-///
-/// The conversion runs OUTSIDE the lock, into `staging`, which the render
-/// thread owns while `render_busy` is set; only the swap with `back` happens
-/// under the lock (labelle-bgfx#291).
+/// Render-thread side: take a fulfilled preview capture. It only COPIES the
+/// rows into `raw_in`, dropping any pitch padding, and leaves the channel
+/// order and row direction for the worker (labelle-bgfx#300). A capture whose
+/// size no longer matches the negotiated stream (a resize in flight) is
+/// dropped, and so is one that arrives while the worker has not yet taken the
+/// previous one: the preview wants the newest frames, not every frame.
 pub fn onCapture(
     width: u32,
     height: u32,
@@ -331,23 +466,46 @@ pub fn onCapture(
     yflip: bool,
 ) void {
     shared_lock.lock();
-    if (staging.len == 0 or width != back_w or height != back_h) {
+    if (raw_in.len == 0 or raw_full or width != back_w or height != back_h) {
         shared_lock.unlock();
         return;
     }
     render_busy = true;
-    const dst = staging;
+    const dst = raw_in;
     shared_lock.unlock();
 
-    const ok = convertToRgba(dst, data, width, height, pitch, order, yflip);
+    const ok = packRows(dst, data, width, height, pitch);
 
     shared_lock.lock();
-    defer shared_lock.unlock();
     render_busy = false;
     if (ok) {
-        std.mem.swap([]u8, &staging, &back);
-        back_ready = true;
+        raw_full = true;
+        raw_order = order;
+        raw_yflip = yflip;
     }
+    shared_lock.unlock();
+    if (ok) wakeWorker();
+}
+
+/// Copy `height` rows of `width * 4` bytes from `src` (rows `pitch` bytes
+/// apart) into `dst`, tightly packed and in the same order. A plain row copy:
+/// the only work the capture callback does. False, leaving `dst` untouched,
+/// when the sizes don't add up.
+pub fn packRows(dst: []u8, src: []const u8, width: u32, height: u32, pitch: u32) bool {
+    const row_bytes: usize = @as(usize, width) * 4;
+    if (width == 0 or height == 0) return false;
+    if (dst.len != row_bytes * height) return false;
+    if (pitch < row_bytes) return false;
+    if (src.len < @as(usize, pitch) * (height - 1) + row_bytes) return false;
+    if (pitch == row_bytes) {
+        @memcpy(dst, src[0..dst.len]);
+        return true;
+    }
+    var y: usize = 0;
+    while (y < height) : (y += 1) {
+        @memcpy(dst[y * row_bytes ..][0..row_bytes], src[y * pitch ..][0..row_bytes]);
+    }
+    return true;
 }
 
 /// True the first time it is called: the screenshot callback logs an
@@ -360,6 +518,7 @@ pub fn noteUnsupportedFormat() bool {
 /// Tear down: free the buffers and close the engine stream. Safe to call when
 /// nothing was ever attached or started.
 pub fn deinit() void {
+    stopWorker();
     lockIdle();
     if (vt != null) freeBuffersLocked();
     shared_lock.unlock();
@@ -385,41 +544,49 @@ fn tick(width: i32, height: i32) void {
     frame(width, height, test_clock_ns);
 }
 
-test "convertToRgba copies RGBA rows top-down and drops pitch padding" {
-    // 2x2, pitch 12 (4 bytes of padding per row).
-    const src = [_]u8{
-        1, 2,  3,  4,  5,  6,  7,  8,  0xEE, 0xEE, 0xEE, 0xEE,
-        9, 10, 11, 12, 13, 14, 15, 16, 0xEE, 0xEE, 0xEE, 0xEE,
-    };
-    var dst: [16]u8 = undefined;
-    try testing.expect(convertToRgba(&dst, &src, 2, 2, 12, .rgba, false));
-    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }, &dst);
+test "toRgbaInPlace leaves RGBA top-down untouched" {
+    var buf = [_]u8{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };
+    try testing.expect(toRgbaInPlace(&buf, 2, 2, .rgba, false));
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }, &buf);
 }
 
-test "convertToRgba swaps R and B for BGRA sources" {
-    const src = [_]u8{ 30, 20, 10, 40 }; // B G R A
-    var dst: [4]u8 = undefined;
-    try testing.expect(convertToRgba(&dst, &src, 1, 1, 4, .bgra, false));
-    try testing.expectEqualSlices(u8, &.{ 10, 20, 30, 40 }, &dst);
+test "toRgbaInPlace swaps R and B for BGRA sources" {
+    var buf = [_]u8{ 30, 20, 10, 40 }; // B G R A
+    try testing.expect(toRgbaInPlace(&buf, 1, 1, .bgra, false));
+    try testing.expectEqualSlices(u8, &.{ 10, 20, 30, 40 }, &buf);
 }
 
-test "convertToRgba flips bottom-up sources" {
-    const src = [_]u8{
-        1, 1, 1, 1, // bottom row first
-        2, 2, 2, 2,
-    };
-    var dst: [8]u8 = undefined;
-    try testing.expect(convertToRgba(&dst, &src, 1, 2, 4, .rgba, true));
-    try testing.expectEqualSlices(u8, &.{ 2, 2, 2, 2, 1, 1, 1, 1 }, &dst);
+test "toRgbaInPlace flips bottom-up sources, odd and even heights" {
+    var even = [_]u8{ 1, 1, 1, 1, 2, 2, 2, 2 }; // bottom row first
+    try testing.expect(toRgbaInPlace(&even, 1, 2, .rgba, true));
+    try testing.expectEqualSlices(u8, &.{ 2, 2, 2, 2, 1, 1, 1, 1 }, &even);
+
+    var odd = [_]u8{ 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3 };
+    try testing.expect(toRgbaInPlace(&odd, 1, 3, .rgba, true));
+    try testing.expectEqualSlices(u8, &.{ 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1 }, &odd);
 }
 
-test "convertToRgba rejects mismatched sizes" {
-    var dst: [16]u8 = undefined;
-    const src: [16]u8 = @splat(0);
-    try testing.expect(!convertToRgba(dst[0..12], &src, 2, 2, 8, .rgba, false)); // dst too small
-    try testing.expect(!convertToRgba(&dst, &src, 2, 2, 4, .rgba, false)); // pitch < row
-    try testing.expect(!convertToRgba(&dst, src[0..12], 2, 2, 8, .rgba, false)); // src too short
-    try testing.expect(!convertToRgba(dst[0..0], src[0..0], 0, 0, 0, .rgba, false)); // empty
+test "toRgbaInPlace flips and swizzles in one pass, middle row included" {
+    // 5 pixels per row (one 16-byte block plus a tail), 3 rows, BGRA bottom-up.
+    var src: [60]u8 = undefined;
+    for (&src, 0..) |*b, i| b.* = @intCast(i);
+    var buf = src;
+    try testing.expect(toRgbaInPlace(&buf, 5, 3, .bgra, true));
+    var y: usize = 0;
+    while (y < 3) : (y += 1) {
+        const from = src[(2 - y) * 20 ..][0..20];
+        var x: usize = 0;
+        while (x < 20) : (x += 4) {
+            try testing.expectEqualSlices(u8, &.{ from[x + 2], from[x + 1], from[x], from[x + 3] }, buf[y * 20 + x ..][0..4]);
+        }
+    }
+}
+
+test "toRgbaInPlace rejects mismatched sizes" {
+    var buf: [16]u8 = @splat(7);
+    try testing.expect(!toRgbaInPlace(buf[0..12], 2, 2, .bgra, true)); // too small
+    try testing.expect(!toRgbaInPlace(&buf, 0, 0, .rgba, false)); // empty
+    try testing.expectEqualSlices(u8, &@as([16]u8, @splat(7)), &buf);
 }
 
 test "isCaptureRequest only matches the preview path" {
@@ -504,7 +671,7 @@ test "the stream is offered at the backbuffer size and captures wait for accept"
     try testing.expect(!takeCaptureRequest());
 }
 
-test "a capture is converted on the render side and published on the next frame" {
+test "a capture is converted off the callback and published on the next frame" {
     var fake: FakePreview = .{ .accepted = true };
     attach(fake.vtable(), testing.allocator);
     defer deinit();
@@ -643,26 +810,171 @@ test "deinit re-arms the unsupported-format warning (#291)" {
     deinit();
 }
 
-test "onCapture converts into staging and swaps it in; a failed conversion keeps the last frame (#291)" {
+test "onCapture only copies the rows; the conversion runs off the callback (#300)" {
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    tick(2, 1);
+    const back_before = back.ptr;
+    // A BGRA capture with 4 bytes of pitch padding.
+    onCapture(2, 1, 12, .bgra, &.{ 3, 2, 1, 4, 30, 20, 10, 40, 0xEE, 0xEE, 0xEE, 0xEE }, false);
+    // The callback packed the row but did not convert it, nor touch `back`.
+    try testing.expect(raw_full);
+    try testing.expect(!back_ready);
+    try testing.expect(!render_busy);
+    try testing.expectEqual(back_before, back.ptr);
+    try testing.expectEqualSlices(u8, &.{ 3, 2, 1, 4, 30, 20, 10, 40 }, raw_in);
+
+    // The consumer side converts it: same RGBA bytes as before #300.
+    tick(2, 1);
+    try testing.expectEqual(@as(u32, 1), fake.published);
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 10, 20, 30, 40 }, fake.last[0..fake.last_len]);
+}
+
+test "a short source is dropped in the callback and the last frame stays (#291)" {
     var fake: FakePreview = .{ .accepted = true };
     attach(fake.vtable(), testing.allocator);
     defer deinit();
 
     tick(1, 1);
-    const staging_before = staging.ptr;
-    const back_before = back.ptr;
     onCapture(1, 1, 4, .rgba, &.{ 1, 2, 3, 4 }, false);
-    // The converted buffer became `back`; the old `back` is the next staging.
-    try testing.expectEqual(staging_before, back.ptr);
-    try testing.expectEqual(back_before, staging.ptr);
-    try testing.expect(!render_busy);
-
-    // A short source fails to convert: nothing swapped, the ready frame stays.
-    onCapture(1, 1, 4, .rgba, &.{ 9, 9 }, false);
-    try testing.expectEqual(staging_before, back.ptr);
     tick(1, 1);
     try testing.expectEqual(@as(u32, 1), fake.published);
+
+    onCapture(1, 1, 4, .rgba, &.{ 9, 9 }, false);
+    try testing.expect(!raw_full);
+    tick(1, 1);
+    // Nothing new to publish; the last frame is what the editor still has.
+    try testing.expectEqual(@as(u32, 1), fake.published);
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4 }, fake.last[0..fake.last_len]);
+}
+
+test "a capture that arrives before the previous one was taken is dropped (#300)" {
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    tick(1, 1);
+    onCapture(1, 1, 4, .rgba, &.{ 1, 1, 1, 1 }, false);
+    onCapture(1, 1, 4, .rgba, &.{ 2, 2, 2, 2 }, false); // nobody took the first yet
+    tick(1, 1);
+    try testing.expectEqual(@as(u32, 1), fake.published);
+    try testing.expectEqualSlices(u8, &.{ 1, 1, 1, 1 }, fake.last[0..fake.last_len]);
+}
+
+test "the worker thread converts a capture and stops at deinit (#300)" {
+    inline_conversion = false;
+    defer inline_conversion = true;
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    tick(2, 2);
+    try testing.expect(worker != null);
+    // BGRA, bottom-up: the worker must swizzle AND flip.
+    onCapture(2, 2, 8, .bgra, &.{
+        3, 2, 1, 4, 30, 20, 10, 40, // bottom row
+        7, 6, 5, 8, 70, 60, 50, 80, // top row
+    }, true);
+
+    // Wait (bounded) for the worker to finish the conversion.
+    var spins: u64 = 0;
+    while (spins < 2_000_000_000) : (spins += 1) {
+        shared_lock.lock();
+        const done = back_ready;
+        shared_lock.unlock();
+        if (done) break;
+        std.atomic.spinLoopHint();
+    }
+    tick(2, 2);
+    try testing.expectEqual(@as(u32, 1), fake.published);
+    try testing.expectEqualSlices(u8, &.{
+        5, 6, 7, 8, 50, 60, 70, 80,
+        1, 2, 3, 4, 10, 20, 30, 40,
+    }, fake.last[0..fake.last_len]);
+
+    deinit();
+    try testing.expect(worker == null);
+}
+
+test "packRows drops pitch padding and rejects mismatched sizes (#300)" {
+    const src = [_]u8{ 1, 2, 3, 4, 0xEE, 0xEE, 5, 6, 7, 8, 0xEE, 0xEE };
+    var dst: [8]u8 = undefined;
+    try testing.expect(packRows(&dst, &src, 1, 2, 6));
+    try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4, 5, 6, 7, 8 }, &dst);
+    try testing.expect(packRows(&dst, src[0..8], 2, 1, 8)); // no padding: one copy
+    try testing.expect(!packRows(dst[0..4], &src, 1, 2, 6)); // dst too small
+    try testing.expect(!packRows(&dst, &src, 1, 2, 3)); // pitch < row
+    try testing.expect(!packRows(&dst, src[0..6], 1, 2, 6)); // src too short
+}
+
+test "the vectorised BGRA swizzle matches the per-pixel one, tail included (#300)" {
+    var src: [20]u8 = undefined; // 5 pixels: one 16-byte block plus a 1-pixel tail
+    for (&src, 0..) |*b, i| b.* = @intCast(i);
+    var buf = src;
+    try testing.expect(toRgbaInPlace(&buf, 5, 1, .bgra, false));
+    var i: usize = 0;
+    while (i < 20) : (i += 4) {
+        try testing.expectEqualSlices(u8, &.{ src[i + 2], src[i + 1], src[i], src[i + 3] }, buf[i..][0..4]);
+    }
+}
+
+test "a finished frame stays publishable while the next one converts (#300 review)" {
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    tick(1, 1);
+    onCapture(1, 1, 4, .rgba, &.{ 1, 1, 1, 1 }, false);
+    try testing.expect(convertPending()); // frame A is finished in `back`
+
+    // The worker takes capture B and is mid-conversion when the main thread
+    // polls. A must still be published, not lost to B or skipped.
+    onCapture(1, 1, 4, .rgba, &.{ 2, 2, 2, 2 }, false);
+    shared_lock.lock();
+    std.mem.swap([]u8, &raw_in, &raw_work);
+    raw_full = false;
+    worker_busy = true;
+    shared_lock.unlock();
+    tick(1, 1);
+    try testing.expectEqual(@as(u32, 1), fake.published);
+    try testing.expectEqualSlices(u8, &.{ 1, 1, 1, 1 }, fake.last[0..fake.last_len]);
+    shared_lock.lock();
+    worker_busy = false;
+    shared_lock.unlock();
+}
+
+/// Wait (bounded) until the worker has nothing pending or in flight.
+fn waitWorkerIdle() void {
+    var spins: u64 = 0;
+    while (spins < 2_000_000_000) : (spins += 1) {
+        shared_lock.lock();
+        const idle = !raw_full and !worker_busy;
+        shared_lock.unlock();
+        if (idle) return;
+        std.atomic.spinLoopHint();
+    }
+}
+
+test "a capture on every frame is published every frame with the real worker (#300 review)" {
+    inline_conversion = false;
+    defer inline_conversion = true;
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    tick(2, 2);
+    try testing.expect(worker != null);
+    const frames: u8 = 40;
+    var n: u8 = 1;
+    while (n <= frames) : (n += 1) {
+        onCapture(2, 2, 8, .bgra, &@as([16]u8, @splat(n)), true);
+        waitWorkerIdle();
+        tick(2, 2);
+        try testing.expectEqual(@as(u32, n), fake.published);
+        try testing.expectEqualSlices(u8, &@as([16]u8, @splat(n)), fake.last[0..fake.last_len]);
+    }
 }
 
 test "noteUnsupportedFormat is true once (#291)" {
