@@ -68,9 +68,14 @@
         // labelle-assembler#833: repinned to fork main 02ce967 for
         // labelle-toolkit/zbgfx#14, which defines NAN next to INFINITY on Darwin
         // so bgfx builds on the macOS 27.2 SDK.
+        //
+        // labelle-bgfx#323: repinned to fork main 271d5ba for labelle-toolkit/zbgfx#19,
+        // which chains VkPhysicalDeviceFragmentShadingRatePropertiesKHR only when the
+        // device has VK_KHR_fragment_shading_rate (the Android emulator's gfxstream
+        // aborted on it, so games could not start on Vulkan there).
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/02ce96736430b6a21b5d654b224e4cc9367b0124.tar.gz",
-            .hash = "zbgfx-0.31.0-Sm4IxLwqNQcBibsFYl6XPIV0_IwF-juu_Ym69pgeROeU",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/271d5ba3d0cccccad32dd84518ec767ff2c2d597.tar.gz",
+            .hash = "zbgfx-0.31.0-Sm4IxBo-NQcjh_viz-c5Nd3g_g3wWLL_w-C7VCBMnq6I",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
