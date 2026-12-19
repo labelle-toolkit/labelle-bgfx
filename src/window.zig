@@ -2078,7 +2078,9 @@ pub fn endFrame() void {
         has_pending_screenshot = false;
     } else if (preview_capture and !isSurfaceless()) {
         // Socket-preview frame capture (labelle-bgfx#288), the same queued
-        // request (its readback blocks the render thread when fulfilled).
+        // request. On Metal, Vulkan and GL 3.2+/ES 3.0+ the zbgfx fork reads it
+        // back asynchronously (labelle-bgfx#300): the callback arrives one to
+        // two frames later and the render thread does not wait for the GPU.
         // bgfx keeps ONE screenshot request per framebuffer per frame, so a
         // user `--screenshot` above wins and the preview skips this frame.
         // `bgfx_callback.screenShot` routes it to `preview_readback.onCapture`
@@ -2099,8 +2101,11 @@ pub fn endFrame() void {
 /// support, the same `window.takeScreenshot` labelle-wgpu exposes).
 ///
 /// bgfx has no synchronous readback: `requestScreenShot` queues a capture
-/// that bgfx fulfils on the NEXT `bgfx.frame()` by invoking the active
-/// callback's `screenShot`. We pass `BGFX_INVALID_HANDLE` (the backbuffer);
+/// that bgfx reads back on the NEXT `bgfx.frame()`. On Metal, Vulkan and GL
+/// 3.2+/ES 3.0+ the pinned zbgfx fork does it asynchronously
+/// (labelle-bgfx#300), so the active callback's `screenShot` runs one to two
+/// frames after that, or at shutdown at the latest (pending captures are
+/// delivered before bgfx shuts down). We pass `BGFX_INVALID_HANDLE` (the backbuffer);
 /// the capture is written to `<path>.tga` by `bgfx_callback.screenShot` — this
 /// backend's own callback since #61, which reproduces byte-for-byte what bgfx's
 /// built-in stub used to do here (`bimg::imageWriteTga` + the `.tga` suffix).

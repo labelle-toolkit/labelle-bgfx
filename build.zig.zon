@@ -78,9 +78,14 @@
         // cyberegoorg/zbgfx 313908b (bgfx API 178, zbgfx 0.32.0) into fork main.
         // It keeps every fork patch above, #19 included: 313908b predates
         // bkaradzic/bgfx 480b304, the upstream fix for bgfx#4236.
+        //
+        // labelle-bgfx#300: repinned to fork main 42458e1 (labelle-toolkit/zbgfx#22), which
+        // reads screenshots back asynchronously on Metal, Vulkan and OpenGL (GL 3.2+ /
+        // ES 3.0+), so a preview capture no longer stalls the render thread on the GPU
+        // copy. `-Dscreenshot_async_readback=false` on zbgfx restores the blocking path.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/96a482bc988f5b34bf5edda49a5c69ee0d292174.tar.gz",
-            .hash = "zbgfx-0.32.0-Sm4IxE4uPwf5wRBOk_T3bFDWx6OSaZcpkwj-7wfniZ_R",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/42458e11f14a0a917668e73f218da7a6c1ed3306.tar.gz",
+            .hash = "zbgfx-0.32.0-Sm4IxFHOPweZ3yczfT1PYy6a3QtCYbB3fo4vObLgmRoQ",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
