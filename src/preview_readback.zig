@@ -109,9 +109,11 @@ pub const ChannelOrder = enum { rgba, bgra };
 const use_iosurface = builtin.target.os.tag == .macos;
 
 /// The most captures `frame()` asks for in one second (labelle-bgfx#291). Each
-/// capture is a synchronous GPU readback on every renderer, so a 144 Hz game
-/// would otherwise stall 144 times a second for a preview pane that does not
-/// need it. 30 is the rate an editor preview is comfortable at.
+/// capture costs a GPU copy of the backbuffer and a row copy on the render
+/// thread (and, on renderers without bgfx's async readback, a render-thread
+/// stall on the GPU), so a 144 Hz game would otherwise pay that 144 times a
+/// second for a preview pane that does not need it. 30 is the rate an editor
+/// preview is comfortable at.
 pub const max_captures_per_second = 30;
 const min_capture_interval_ns: i128 = std.time.ns_per_s / max_captures_per_second;
 
@@ -461,8 +463,10 @@ pub fn takeCaptureRequest() bool {
 /// rows into `raw_in`, dropping any pitch padding, and leaves the channel
 /// order and row direction for the worker (labelle-bgfx#300). A capture whose
 /// size no longer matches the negotiated stream (a resize in flight) is
-/// dropped, and so is one that arrives while the worker has not yet taken the
-/// previous one: the preview wants the newest frames, not every frame.
+/// dropped. One that arrives while the worker has not yet taken the previous
+/// one REPLACES it: with the async readback, one bgfx poll can deliver two
+/// captures back to back, and the preview wants the newest frame, not every
+/// frame. A capture the worker is already converting is never touched.
 pub fn onCapture(
     width: u32,
     height: u32,
@@ -472,10 +476,14 @@ pub fn onCapture(
     yflip: bool,
 ) void {
     shared_lock.lock();
-    if (raw_in.len == 0 or raw_full or width != back_w or height != back_h) {
+    if (raw_in.len == 0 or width != back_w or height != back_h) {
         shared_lock.unlock();
         return;
     }
+    // A pending, not yet taken capture goes back to the render thread: with
+    // `raw_full` clear the worker cannot take `raw_in` while it is rewritten.
+    const replaced = raw_full;
+    raw_full = false;
     render_busy = true;
     const dst = raw_in;
     shared_lock.unlock();
@@ -488,6 +496,9 @@ pub fn onCapture(
         raw_full = true;
         raw_order = order;
         raw_yflip = yflip;
+    } else if (replaced) {
+        // packRows leaves `dst` untouched on failure: keep the pending one.
+        raw_full = true;
     }
     shared_lock.unlock();
     if (ok) wakeWorker();
@@ -856,14 +867,30 @@ test "a short source is dropped in the callback and the last frame stays (#291)"
     try testing.expectEqualSlices(u8, &.{ 1, 2, 3, 4 }, fake.last[0..fake.last_len]);
 }
 
-test "a capture that arrives before the previous one was taken is dropped (#300)" {
+test "a capture that arrives before the previous one was taken replaces it (#300)" {
     var fake: FakePreview = .{ .accepted = true };
     attach(fake.vtable(), testing.allocator);
     defer deinit();
 
     tick(1, 1);
     onCapture(1, 1, 4, .rgba, &.{ 1, 1, 1, 1 }, false);
-    onCapture(1, 1, 4, .rgba, &.{ 2, 2, 2, 2 }, false); // nobody took the first yet
+    // Nobody took the first yet (the async readback can deliver two in one
+    // poll): the newest frame wins.
+    onCapture(1, 1, 4, .rgba, &.{ 2, 2, 2, 2 }, false);
+    tick(1, 1);
+    try testing.expectEqual(@as(u32, 1), fake.published);
+    try testing.expectEqualSlices(u8, &.{ 2, 2, 2, 2 }, fake.last[0..fake.last_len]);
+}
+
+test "a short source does not discard a pending capture (#300)" {
+    var fake: FakePreview = .{ .accepted = true };
+    attach(fake.vtable(), testing.allocator);
+    defer deinit();
+
+    tick(1, 1);
+    onCapture(1, 1, 4, .rgba, &.{ 1, 1, 1, 1 }, false);
+    onCapture(1, 1, 4, .rgba, &.{ 9, 9 }, false); // rejected by packRows
+    try testing.expect(raw_full);
     tick(1, 1);
     try testing.expectEqual(@as(u32, 1), fake.published);
     try testing.expectEqualSlices(u8, &.{ 1, 1, 1, 1 }, fake.last[0..fake.last_len]);
