@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x9cd73c2cb5d6d1eb,
     .name = .labelle_bgfx,
-    .version = "0.60.0",
+    .version = "0.60.1",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // No labelle-web pin: browser persistence comes from the project's Web
