@@ -79,13 +79,13 @@
         // It keeps every fork patch above, #19 included: 313908b predates
         // bkaradzic/bgfx 480b304, the upstream fix for bgfx#4236.
         //
-        // labelle-bgfx#300: pinned to labelle-toolkit/zbgfx#22 (1810707), which reads
+        // labelle-bgfx#300: pinned to labelle-toolkit/zbgfx#22 (c90076f), which reads
         // screenshots back asynchronously on Metal, Vulkan and OpenGL (ES 3.0+), so a
         // preview capture no longer stalls the render thread on the GPU copy.
         // TODO(#300): repin to the fork main merge commit once zbgfx#22 is merged.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/1810707c5333c47d8a339b99d3b4923087dca700.tar.gz",
-            .hash = "zbgfx-0.32.0-Sm4IxN-1PwfmGpMPCR26M1d-QyMLSHkmJIH3dPWBH9Iv",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/c90076f59676b0cc6dfa202375a965284180bf60.tar.gz",
+            .hash = "zbgfx-0.32.0-Sm4IxLG4PwcllEWY7OiqubmU5cCbwDqiJ-pe6HjnUaN3",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
