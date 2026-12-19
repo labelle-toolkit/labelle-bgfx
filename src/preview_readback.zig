@@ -11,24 +11,28 @@
 //! How a frame travels
 //! -------------------
 //! The capture uses the same `bgfx::requestScreenShot` as the windowed
-//! `--screenshot`. The request is queued and fulfilled a frame later, but the
-//! readback itself is BLOCKING on every renderer: bgfx waits for the GPU copy
-//! of the backbuffer before it calls `screenShot`, so each captured frame
-//! stalls the render thread for that copy (the per-frame cost at high
-//! resolution is tracked in labelle-bgfx#291):
+//! `--screenshot`. Since labelle-bgfx#300 the pinned zbgfx fork reads the
+//! backbuffer back ASYNCHRONOUSLY on Metal, Vulkan and OpenGL (ES 3.0+): the
+//! render thread records a GPU copy into a host-visible buffer and moves on,
+//! and the copy is delivered through `screenShot` once the GPU has finished it,
+//! usually one or two frames later. The fork keeps up to three readbacks in
+//! flight (`BGFX_CONFIG_SCREENSHOT_ASYNC_READBACK`, zbgfx
+//! `screenshot_readback*.h`); other renderers still block on the copy:
 //!
 //!   frame N   main thread: `frame()` asks for a capture → `endFrame` queues
 //!             `requestScreenShot(backbuffer, capture_path)` before the swap.
-//!   frame N+1 render thread: bgfx fulfils it through `bgfx_callback.screenShot`,
-//!             which spots `capture_path` and hands the pixels to `onCapture`
-//!             instead of writing a `.tga`. `onCapture` only COPIES the rows,
-//!             still in bgfx's layout, into `raw_in` and wakes the worker.
+//!   frame N+1 render thread: bgfx records the copy and returns at once.
+//!   frame N+1..N+3 render thread: once the copy is complete, bgfx calls
+//!             `bgfx_callback.screenShot`, which spots `capture_path` and hands
+//!             the pixels to `onCapture` instead of writing a `.tga`.
+//!             `onCapture` only COPIES the rows, still in bgfx's layout, into
+//!             `raw_in` and wakes the worker.
 //!   worker    the conversion worker takes `raw_in`, turns it into tightly
 //!             packed top-down RGBA8 IN PLACE, and only then swaps it in as
 //!             `back` (labelle-bgfx#300). It never writes into `back`, so a
 //!             finished frame stays publishable while the next one converts.
-//!   frame N+2 main thread: `frame()` swaps `back` and `front` and publishes
-//!             `front` through the vtable.
+//!   next frame main thread: `frame()` swaps `back` and `front` and
+//!             publishes `front` through the vtable.
 //!
 //! Three threads share the buffers: bgfx's RENDER thread (`onCapture`), the
 //! conversion worker and the main thread (`frame()`). They are guarded by a
@@ -37,17 +41,18 @@
 //! `*_busy` flag is set. No thread but the main one allocates: it sizes all
 //! four buffers when it (re)negotiates the stream.
 //!
-//! Why a worker (labelle-bgfx#300): bgfx's screenshot readback already stalls
-//! the render thread on the GPU, and converting BGRA to RGBA there made the
-//! stall about 5 ms longer at 4K. The render thread now only does a row copy;
+//! Why a worker (labelle-bgfx#300): the `screenShot` callback runs on the
+//! render thread, and converting BGRA to RGBA there cost about 5 ms a frame at
+//! 4K. The render thread now only does a row copy;
 //! the conversion happens on the worker, off both the render and the main
 //! thread. The worker sleeps on a futex while there is nothing to convert. If
 //! it cannot be started, `frame()` converts on the main thread instead, the
 //! consumer side, so the preview keeps working; it is never done in the
 //! capture callback.
 //!
-//! Throttle (labelle-bgfx#291): every capture stalls the render thread on the
-//! GPU copy and makes bgfx allocate a whole frame, so captures are requested
+//! Throttle (labelle-bgfx#291): every capture costs a GPU copy and a row copy
+//! on the render thread (and a stall on renderers without the async path), so
+//! captures are requested
 //! at most `max_captures_per_second` times a second, not every frame.
 //!
 //! Frame format: the engine takes tightly packed, top-down RGBA8 of exactly
@@ -257,7 +262,8 @@ pub fn frame(width: i32, height: i32, now_ns: i128) void {
     const w: u32 = @intCast(width);
     const h: u32 = @intCast(height);
 
-    // First frame or a resize: (re)offer the stream and (re)size both buffers.
+    // First frame or a resize: (re)offer the stream, (re)size all four buffers
+    // and start the conversion worker.
     if (w != stream_w or h != stream_h) {
         capture_wanted = false;
         const begin = if (use_iosurface) v.beginFrameStreamIOSurface else v.beginFrameStream;
@@ -878,9 +884,9 @@ test "the worker thread converts a capture and stops at deinit (#300)" {
         7, 6, 5, 8, 70, 60, 50, 80, // top row
     }, true);
 
-    // Wait (bounded) for the worker to finish the conversion.
-    var spins: u64 = 0;
-    while (spins < 2_000_000_000) : (spins += 1) {
+    // Wait (bounded by a deadline) for the worker to finish the conversion.
+    const deadline = testDeadline();
+    while (nowNs() < deadline) {
         shared_lock.lock();
         const done = back_ready;
         shared_lock.unlock();
@@ -945,10 +951,23 @@ test "a finished frame stays publishable while the next one converts (#300 revie
     shared_lock.unlock();
 }
 
-/// Wait (bounded) until the worker has nothing pending or in flight.
+/// Monotonic now, in nanoseconds, for the test waits.
+fn nowNs() i96 {
+    return std.Io.Clock.awake.now(futexIo()).toNanoseconds();
+}
+
+/// How long a test waits for the worker before it gives up and lets the
+/// following assertions fail: a monotonic-clock deadline, so the bound does
+/// not depend on how fast the machine spins.
+fn testDeadline() i96 {
+    return nowNs() + 5 * std.time.ns_per_s;
+}
+
+/// Wait (bounded by a deadline) until the worker has nothing pending or in
+/// flight.
 fn waitWorkerIdle() void {
-    var spins: u64 = 0;
-    while (spins < 2_000_000_000) : (spins += 1) {
+    const deadline = testDeadline();
+    while (nowNs() < deadline) {
         shared_lock.lock();
         const idle = !raw_full and !worker_busy;
         shared_lock.unlock();
