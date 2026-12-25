@@ -19,7 +19,7 @@ Opt in explicitly via `backend_package`:
     .backend_package = .{
         .name = "bgfx",
         .repo = "github.com/labelle-toolkit/labelle-bgfx",
-        .version = "0.61.1",
+        .version = "0.62.0",
     },
     // ...
 }
@@ -29,8 +29,10 @@ Opt in explicitly via `backend_package`:
 last 0.16 line (v0.42.x) stays on the
 [`zig-0.16`](https://github.com/labelle-toolkit/labelle-bgfx/tree/zig-0.16) branch.
 
-A `.backend = .bgfx` line is not needed next to it. On its own, that line gives
-you the version the assembler defaults to, not this one.
+With labelle-assembler 0.154.0 or newer, a `.backend = .bgfx` line is not needed
+next to it. Older assemblers need the line for games with their own shader
+materials. On its own, the line gives you the version the assembler defaults to,
+not this one.
 
 ### Platform requirements
 
