@@ -29,9 +29,8 @@ Opt in explicitly via `backend_package`:
 last 0.16 line (v0.42.x) stays on the
 [`zig-0.16`](https://github.com/labelle-toolkit/labelle-bgfx/tree/zig-0.16) branch.
 
-(Once the Phase-5 enum shorthand maps `.bgfx` to this package, `.backend = .bgfx`
-will resolve here transparently — that flip is deferred until this package is
-validated against real games.)
+A `.backend = .bgfx` line is not needed next to it. On its own, that line gives
+you the version the assembler defaults to, not this one.
 
 ### Platform requirements
 

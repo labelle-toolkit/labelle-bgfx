@@ -81,6 +81,21 @@
     // `ignore_unknown_fields = true`, so inert until the mirror lands.
     .post_fx_passes = .{ .bloom, .vignette, .color_grade, .crt },
 
+    // What THIS release needs of the packages it is built with
+    // (labelle-assembler#1050). An assembler from before the field skips it
+    // and uses its own table.
+    .requires = .{
+        .core = .{ .at_least = "3.2.0", .why = "the video player imports core's `video_frames`, which an older core does not have: it does not compile" },
+        .android = .{
+            .provider = .{ .at_least = "0.11.0", .why = "Android runs on labelle-android's NativeActivity runtime behind `core.platform`, first shipped in 0.11.0" },
+            .assembler = .{ .at_least = "0.145.0", .why = "older generated Android code calls `backendContext()`, which this backend no longer has" },
+        },
+    },
+
+    // Games may own `.sc` shader materials: `gfx` implements core's material
+    // contract v2.
+    .game_materials = true,
+
     // root_alias defaults to `backend_<name>`, so the generated root imports these
     // as `backend_gfx`/`backend_input`/… exactly as the enum path does. bgfx has
     // no Android-only module since labelle-bgfx#303: the NativeActivity runtime
@@ -203,6 +218,9 @@
             // (templates/wasm.txt) — a callback, NOT the desktop generated
             // `while`. Matches labelle-wgpu's wasm entry (contrast desktop `.loop`).
             .loop_style = .callback,
+            // The generic emscripten loop. Declared because the assembler only
+            // assumes it for a project that also has the `.backend` tag.
+            .lifecycle = .{ .preview = .callback_basic },
             .target = .{ .triple = "wasm32-emscripten" }, // static
             // The wasm/WebGL `bgfx` archive (compiled for wasm32-emscripten by
             // the apotema/zbgfx fork). Only `bgfx` (no glfw — zglfw is
