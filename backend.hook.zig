@@ -187,7 +187,10 @@ pub const HookContext = struct {
     target: std.Build.ResolvedTarget,
     optimize: std.lang.Optimize,
     platform: Platform,
-    ios_sdk_path: ?[]const u8,
+    /// Retired with the `ios` target (labelle-assembler#951). DEFAULTED so a
+    /// generated build.zig that no longer passes it keeps compiling; it is
+    /// removed from the hook ABI in a later release (labelle-assembler#959).
+    ios_sdk_path: ?[]const u8 = null,
     android_target_sdk: ?u32,
     /// Threaded web build (labelle-web#24, wasm only): the wasm arm links with
     /// Emscripten pthreads (`wasm_pthread_args`). DEFAULTED so a generated
