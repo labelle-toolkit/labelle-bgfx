@@ -83,9 +83,12 @@
         // reads screenshots back asynchronously on Metal, Vulkan and OpenGL (GL 3.2+ /
         // ES 3.0+), so a preview capture no longer stalls the render thread on the GPU
         // copy. `-Dscreenshot_async_readback=false` on zbgfx restores the blocking path.
+        // labelle-bgfx#268: repinned to fork main ed5abe6 (labelle-toolkit/zbgfx#23), Vulkan only:
+        // swap-chain MSAA is checked against the exact surface format and stepped down when the
+        // format does not support it, and that format keeps its TEXTURE_BACKBUFFER cap.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/42458e11f14a0a917668e73f218da7a6c1ed3306.tar.gz",
-            .hash = "zbgfx-0.32.0-Sm4IxFHOPweZ3yczfT1PYy6a3QtCYbB3fo4vObLgmRoQ",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/ed5abe68b8ce95db52641cf2fd4f0da425ea31b4.tar.gz",
+            .hash = "zbgfx-0.32.0-Sm4IxJXwPweNkEkt8nQbZRKdEO-CiA7Gyy_3ReU_Pf59",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
