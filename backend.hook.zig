@@ -501,7 +501,9 @@ pub const wasm_debug_offset_converter_arg = "-sUSE_OFFSET_CONVERTER=1";
 
 /// Whether the emscripten next to `em_config` (an emsdk's `.emscripten`) still
 /// has `USE_OFFSET_CONVERTER`. An emsdk with no version file is the package that
-/// is not installed yet, and build.zig.zon pins that to 4.0.9, which has it.
+/// is not installed yet, and build.zig.zon pins that to 4.0.9, which has it. In
+/// `emLinkStep` the emsdk is the consumer's and already installed, so the file
+/// is there. Reads a file and poisons the configure cache: call it only in Debug.
 pub fn emccHasOffsetConverter(b: *std.Build, em_config: []const u8) bool {
     const root = std.fs.path.dirname(em_config) orelse return true;
     const path = b.pathJoin(&.{ root, "upstream", "emscripten", "emscripten-version.txt" });
@@ -511,7 +513,8 @@ pub fn emccHasOffsetConverter(b: *std.Build, em_config: []const u8) bool {
 }
 
 /// `text` is `emscripten-version.txt`: a quoted version, `"4.0.23"`, with a
-/// `-git` suffix on a development build. Unreadable text counts as current.
+/// `-git` suffix on a development build. Text that is not a version counts
+/// as current.
 fn versionHasOffsetConverter(text: []const u8) bool {
     const version = std.mem.trim(u8, text, "\" \t\r\n");
     const release = version[0 .. std.mem.indexOfScalar(u8, version, '-') orelse version.len];
@@ -520,8 +523,9 @@ fn versionHasOffsetConverter(text: []const u8) bool {
 }
 
 /// The optimization + safety args `emLinkStep` passes, in link-line order.
-/// Debug: `<-O> -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=1 -sUSE_OFFSET_CONVERTER=1`
-/// (the last for bx's Debug memory tracking, #267). Otherwise:
+/// Debug: `<-O> -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=1`, then
+/// `-sUSE_OFFSET_CONVERTER=1` when `offset_converter` (for bx's Debug memory
+/// tracking, #267). Otherwise:
 /// `-sASSERTIONS=<1 for ReleaseSafe, else 0> <-O>`. Emscripten DEFAULTS
 /// assertions off in optimized (-O1+) builds, so keeping them for ReleaseSafe
 /// (a safety build) requires `-sASSERTIONS=1` EXPLICITLY; ReleaseFast/
@@ -880,7 +884,8 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     }
     // Optimization + safety flags (#208: the `-O` level follows `link_opt`
     // when set; the safety flags always follow the Zig mode).
-    const opt_args = emccOptimizeArgs(options.optimize, options.link_opt, emccHasOffsetConverter(b, em.em_config));
+    const offset_converter = options.optimize == .debug and emccHasOffsetConverter(b, em.em_config);
+    const opt_args = emccOptimizeArgs(options.optimize, options.link_opt, offset_converter);
     emcc.addArgs(opt_args.slice());
     // bgfx-specific web settings: force WebGL2, expose the GL proc-address helper
     // bgfx needs, allow heap growth + bump the C stack (backend-agnostic). No GLFW
