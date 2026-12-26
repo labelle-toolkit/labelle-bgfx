@@ -133,6 +133,19 @@ fn frame() callconv(.c) void {
     window.endFrame();
 }
 
+/// Links the image and font decoders the way a game does, so the Debug build of
+/// this example covers their C code (#340). The demo has nothing to decode: the
+/// flag is never set, and is volatile so that the calls stay in the program.
+var link_decoders = false;
+
+fn linkDecoders() void {
+    const wanted: *volatile bool = &link_decoders;
+    if (!wanted.*) return;
+    if (gfx.decodeImage(".png", &.{}, std.heap.c_allocator)) |image| std.heap.c_allocator.free(image.pixels) else |_| {}
+    const params: gfx.FontBakeParams = .{};
+    _ = gfx.decodeFont(".ttf", &.{}, &params, std.heap.c_allocator) catch {};
+}
+
 pub fn main() void {
     // c_allocator delegates to emscripten's malloc/free (respects
     // ALLOW_MEMORY_GROWTH); the page_allocator would fight emscripten's memory
@@ -142,6 +155,7 @@ pub fn main() void {
 
     window.initWindow(screen_w, screen_h, title);
     startAudio();
+    linkDecoders();
     // No `defer closeWindow()` — emscripten keeps running after main returns;
     // the main-loop callback drives the app.
     emscripten_set_main_loop(&frame, 0, 1);

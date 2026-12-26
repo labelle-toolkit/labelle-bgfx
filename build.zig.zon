@@ -146,6 +146,8 @@
         // build (`b.lazyDependency`); desktop/android never pull it, and nor
         // does a wasm build with a valid `EMSDK` set (labelle-bgfx#159, see
         // emsdk_source.zig): that build takes the sysroot + emcc from EMSDK.
+        // From 4.0.14 on, `emccHasOffsetConverter` (backend.hook.zig) must also
+        // stop reading a missing version file as an emcc with the setting.
         .emsdk = .{
             .url = "git+https://github.com/emscripten-core/emsdk?ref=4.0.9#3bcf1dcd01f040f370e10fe673a092d9ed79ebb5",
             .hash = "N-V-__8AAJl1DwBezhYo_VE6f53mPVm00R-Fk28NPW7P14EQ",

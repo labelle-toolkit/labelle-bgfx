@@ -706,7 +706,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      EXT_EMSDK_VERSION: 4.0.9
+      # labelle-web's default; the package path above covers 4.0.9 (#340).
+      EXT_EMSDK_VERSION: 4.0.23
     steps:
       - uses: actions/checkout@v4
         with:

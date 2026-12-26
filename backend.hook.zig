@@ -493,11 +493,39 @@ pub fn emccOptArg(optimize: std.lang.Optimize, link_opt: WasmLinkOpt) []const u8
 /// that needs the offset converter, else the page aborts with
 /// "Cannot use convertFrameToPC ... without -sUSE_OFFSET_CONVERTER".
 /// Release builds compile bx with `BX_CONFIG_DEBUG=0` and do not need it.
+///
+/// Emscripten 4.0.14 removed the setting (emscripten#24963: it only worked
+/// around an old V8 bug), and emcc refuses a setting it does not know. So it is
+/// passed only to an older emcc: see `emccHasOffsetConverter`.
 pub const wasm_debug_offset_converter_arg = "-sUSE_OFFSET_CONVERTER=1";
 
+/// Whether the emscripten next to `em_config` (an emsdk's `.emscripten`) still
+/// has `USE_OFFSET_CONVERTER`. An emsdk with no version file is the package that
+/// is not installed yet, and build.zig.zon pins that to 4.0.9, which has it. In
+/// `emLinkStep` the emsdk is the consumer's and already installed, so the file
+/// is there. Reads a file and poisons the configure cache: call it only in Debug.
+pub fn emccHasOffsetConverter(b: *std.Build, em_config: []const u8) bool {
+    const root = std.fs.path.dirname(em_config) orelse return true;
+    const path = b.pathJoin(&.{ root, "upstream", "emscripten", "emscripten-version.txt" });
+    b.graph.poisonCache(); // read at configure time, like the EMSDK probes
+    const text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, path, b.allocator, .limited(256)) catch return true;
+    return versionHasOffsetConverter(text);
+}
+
+/// `text` is `emscripten-version.txt`: a quoted version, `"4.0.23"`, with a
+/// `-git` suffix on a development build. Text that is not a version counts
+/// as current.
+fn versionHasOffsetConverter(text: []const u8) bool {
+    const version = std.mem.trim(u8, text, "\" \t\r\n");
+    const release = version[0 .. std.mem.indexOfScalar(u8, version, '-') orelse version.len];
+    const v = std.SemanticVersion.parse(release) catch return false;
+    return v.order(.{ .major = 4, .minor = 0, .patch = 14 }) == .lt;
+}
+
 /// The optimization + safety args `emLinkStep` passes, in link-line order.
-/// Debug: `<-O> -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=1 -sUSE_OFFSET_CONVERTER=1`
-/// (the last for bx's Debug memory tracking, #267). Otherwise:
+/// Debug: `<-O> -sSAFE_HEAP=1 -sSTACK_OVERFLOW_CHECK=1`, then
+/// `-sUSE_OFFSET_CONVERTER=1` when `offset_converter` (for bx's Debug memory
+/// tracking, #267). Otherwise:
 /// `-sASSERTIONS=<1 for ReleaseSafe, else 0> <-O>`. Emscripten DEFAULTS
 /// assertions off in optimized (-O1+) builds, so keeping them for ReleaseSafe
 /// (a safety build) requires `-sASSERTIONS=1` EXPLICITLY; ReleaseFast/
@@ -505,10 +533,11 @@ pub const wasm_debug_offset_converter_arg = "-sUSE_OFFSET_CONVERTER=1";
 /// order) are exactly the pre-#208 ones, so a production link line, and the
 /// zig cache key of its emcc step, is unchanged (Debug also gained the offset
 /// converter in #267).
-pub fn emccOptimizeArgs(optimize: std.lang.Optimize, link_opt: WasmLinkOpt) EmccOptimizeArgs {
+/// `offset_converter` is `emccHasOffsetConverter`; it matters only in Debug.
+pub fn emccOptimizeArgs(optimize: std.lang.Optimize, link_opt: WasmLinkOpt, offset_converter: bool) EmccOptimizeArgs {
     const o = emccOptArg(optimize, link_opt);
     return switch (optimize) {
-        .debug => .{ .buf = .{ o, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", wasm_debug_offset_converter_arg }, .len = 4 },
+        .debug => .{ .buf = .{ o, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", wasm_debug_offset_converter_arg }, .len = if (offset_converter) 4 else 3 },
         .safe => .{ .buf = .{ "-sASSERTIONS=1", o, "", "" }, .len = 2 },
         .fast, .small => .{ .buf = .{ "-sASSERTIONS=0", o, "", "" }, .len = 2 },
     };
@@ -855,7 +884,8 @@ pub fn emLinkStep(b: *std.Build, options: EmLinkOptions) *std.Build.Step.Install
     }
     // Optimization + safety flags (#208: the `-O` level follows `link_opt`
     // when set; the safety flags always follow the Zig mode).
-    const opt_args = emccOptimizeArgs(options.optimize, options.link_opt);
+    const offset_converter = options.optimize == .debug and emccHasOffsetConverter(b, em.em_config);
+    const opt_args = emccOptimizeArgs(options.optimize, options.link_opt, offset_converter);
     emcc.addArgs(opt_args.slice());
     // bgfx-specific web settings: force WebGL2, expose the GL proc-address helper
     // bgfx needs, allow heap growth + bump the C stack (backend-agnostic). No GLFW
@@ -1149,7 +1179,7 @@ test "wasm link opt: default keeps the pre-#208 production link args, in order" 
         .{ .mode = .small, .want = &.{ "-sASSERTIONS=0", "-Oz" } },
     };
     for (cases) |c| {
-        const got = emccOptimizeArgs(c.mode, .default);
+        const got = emccOptimizeArgs(c.mode, .default, true);
         try testing.expectEqualDeep(c.want, got.slice());
     }
 }
@@ -1164,20 +1194,27 @@ test "wasm debug link enables the offset converter only in Debug (#267)" {
             return false;
         }
     }.f;
-    try testing.expect(has(emccOptimizeArgs(.debug, .default).slice()));
-    try testing.expect(has(emccOptimizeArgs(.debug, .O1).slice()));
-    try testing.expect(!has(emccOptimizeArgs(.safe, .default).slice()));
-    try testing.expect(!has(emccOptimizeArgs(.fast, .default).slice()));
-    try testing.expect(!has(emccOptimizeArgs(.small, .default).slice()));
+    try testing.expect(has(emccOptimizeArgs(.debug, .default, true).slice()));
+    try testing.expect(has(emccOptimizeArgs(.debug, .O1, true).slice()));
+    try testing.expect(!has(emccOptimizeArgs(.safe, .default, true).slice()));
+    try testing.expect(!has(emccOptimizeArgs(.fast, .default, true).slice()));
+    try testing.expect(!has(emccOptimizeArgs(.small, .default, true).slice()));
+    // Not for an emcc that no longer has it (#340); the rest stays.
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-Og", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1" }), emccOptimizeArgs(.debug, .default, false).slice());
+}
+
+test "versionHasOffsetConverter: gone in emscripten 4.0.14 (#340)" {
+    for ([_][]const u8{ "\"4.0.9\"\n", "4.0.13", "\"3.1.74\"", "\"4.0.10-git\"\n" }) |old| try testing.expect(versionHasOffsetConverter(old));
+    for ([_][]const u8{ "\"4.0.14\"\n", "\"4.0.23\"\n", "\"5.0.0\"", "\"4.0.14-git\"", "", "nonsense" }) |new| try testing.expect(!versionHasOffsetConverter(new));
 }
 
 test "wasm link opt: an explicit level changes only -O; safety flags follow the Zig mode" {
     // ReleaseSafe at O1 keeps assertions (the CI/preview profile).
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=1", "-O1" }), emccOptimizeArgs(.safe, .O1).slice());
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O1" }), emccOptimizeArgs(.fast, .O1).slice());
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=1", "-O1" }), emccOptimizeArgs(.safe, .O1, true).slice());
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O1" }), emccOptimizeArgs(.fast, .O1, true).slice());
     // An explicit O3 on ReleaseSmall overrides the -Oz mapping.
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O3" }), emccOptimizeArgs(.small, .O3).slice());
-    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-O1", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sUSE_OFFSET_CONVERTER=1" }), emccOptimizeArgs(.debug, .O1).slice());
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-sASSERTIONS=0", "-O3" }), emccOptimizeArgs(.small, .O3, true).slice());
+    try testing.expectEqualDeep(@as([]const []const u8, &.{ "-O1", "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sUSE_OFFSET_CONVERTER=1" }), emccOptimizeArgs(.debug, .O1, true).slice());
     inline for (@typeInfo(WasmLinkOpt).@"enum".field_names) |name| {
         const lvl = @field(WasmLinkOpt, name);
         if (lvl != .default) try testing.expectEqualStrings("-" ++ name, emccOptArg(.safe, lvl));
