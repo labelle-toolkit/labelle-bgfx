@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x9cd73c2cb5d6d1eb,
     .name = .labelle_bgfx,
-    .version = "0.62.1",
+    .version = "0.62.2",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // No labelle-web pin: browser persistence comes from the project's Web
@@ -86,9 +86,11 @@
         // labelle-bgfx#268: repinned to fork main ed5abe6 (labelle-toolkit/zbgfx#23), Vulkan only:
         // swap-chain MSAA is checked against the exact surface format and stepped down when the
         // format does not support it, and that format keeps its TEXTURE_BACKBUFFER cap.
+        // labelle-bgfx#343: repinned to fork main 88bbca5 (labelle-toolkit/zbgfx#24): GL compares cached
+        // uniforms without unaligned 64-bit loads, which aborted Debug web builds.
         .zbgfx = .{
-            .url = "https://github.com/labelle-toolkit/zbgfx/archive/ed5abe68b8ce95db52641cf2fd4f0da425ea31b4.tar.gz",
-            .hash = "zbgfx-0.32.0-Sm4IxJXwPweNkEkt8nQbZRKdEO-CiA7Gyy_3ReU_Pf59",
+            .url = "https://github.com/labelle-toolkit/zbgfx/archive/88bbca5e76cea4345e5edd1c86ff7a503ca09e1f.tar.gz",
+            .hash = "zbgfx-0.32.0-Sm4IxO7vPwcBJlFnOJkaL5JeO8Wrt-BJ8Zh7AFhoWxu-",
         },
         .zglfw = .{
             .url = "https://github.com/zig-gamedev/zglfw/archive/09da5a3e4b4a7837a3b68a709786c3dd96f92005.tar.gz",
