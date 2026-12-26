@@ -1708,10 +1708,10 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     else
         core_dep.module("labelle-core");
 
-    // Zig adds UBSan to C in Debug, and emcc's link has no zig UBSan runtime to
-    // resolve `__ubsan_handle_*` against, so every C file here goes without
-    // (#340).
-    const no_ubsan: []const []const u8 = &.{"-fno-sanitize=undefined"};
+    // In Debug, Zig adds UBSan with a runtime that emcc's link does not have
+    // (`__ubsan_handle_*`), so the C files here go without it (#340).
+    // ReleaseSafe traps instead, which needs no runtime, and keeps its checks.
+    const no_ubsan: []const []const u8 = if (optimize == .debug) &.{"-fno-sanitize=undefined"} else &.{};
 
     // ── Gfx backend module ──────────────────────────────────────────
     // `link_libc = true` for stb_image (malloc/free/memcpy) + gfx/texture.zig's
@@ -1806,7 +1806,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     // to C in Debug, and emcc's link has no zig UBSan runtime to resolve
     // `__ubsan_handle_*` against.
     audio_mod.addCSourceFile(.{ .file = b.path("libs/miniaudio/miniaudio.c"), .flags = &.{ "-std=gnu99", "-fno-sanitize=undefined" } });
-    audio_mod.addCSourceFile(.{ .file = b.path("src/web_audio.c"), .flags = no_ubsan });
+    audio_mod.addCSourceFile(.{ .file = b.path("src/web_audio.c"), .flags = &.{"-fno-sanitize=undefined"} });
 
     // ── Window backend module ───────────────────────────────────────
     // No zglfw; src/window.zig comptime-selects `initWindowWasm`, which hands
