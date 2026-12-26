@@ -1708,6 +1708,11 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     else
         core_dep.module("labelle-core");
 
+    // Zig adds UBSan to C in Debug, and emcc's link has no zig UBSan runtime to
+    // resolve `__ubsan_handle_*` against, so every C file here goes without
+    // (#340).
+    const no_ubsan: []const []const u8 = &.{"-fno-sanitize=undefined"};
+
     // ── Gfx backend module ──────────────────────────────────────────
     // `link_libc = true` for stb_image (malloc/free/memcpy) + gfx/texture.zig's
     // libc file loader. The emscripten sysroot MUST be attached BEFORE
@@ -1729,18 +1734,18 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     const emsdk_setup_step: ?*std.Build.Step = if (emsdk_setup) |setup| &setup.step else null;
     const sysroot_includes = b.graph.arena.dupe(std.Build.LazyPath, &.{emsdk_sysroot_lp}) catch @panic("OOM");
     addStbBindings(b, gfx_mod, target, optimize, sysroot_includes, emsdk_setup_step);
-    gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = &.{} });
+    gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_image_impl.c"), .flags = no_ubsan });
     // stb_truetype baker, same as the desktop/Android graph above — the
     // wasm build needs it too, since `gfx/font.zig` is part of gfx_mod on
     // every target.
-    gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_truetype_impl.c"), .flags = &.{} });
+    gfx_mod.addCSourceFile(.{ .file = b.path("src/stb_truetype_impl.c"), .flags = no_ubsan });
     // Browser video (`video/web_backend.zig`): the EM_JS half that drives a
     // muted `<video>` element. wasm-only; emcc links the JS bodies at the end.
-    gfx_mod.addCSourceFile(.{ .file = b.path("src/video/web_video.c"), .flags = &.{} });
+    gfx_mod.addCSourceFile(.{ .file = b.path("src/video/web_video.c"), .flags = no_ubsan });
     // Browser fullscreen (`window.zig` wasm `setFullscreen`/`isFullscreen`,
     // labelle-bgfx#99): the EM_JS half driving the DOM Fullscreen API.
-    gfx_mod.addCSourceFile(.{ .file = b.path("src/web_fullscreen.c"), .flags = &.{} });
-    gfx_mod.addCSourceFile(.{ .file = b.path("src/web_cursor.c"), .flags = &.{} });
+    gfx_mod.addCSourceFile(.{ .file = b.path("src/web_fullscreen.c"), .flags = no_ubsan });
+    gfx_mod.addCSourceFile(.{ .file = b.path("src/web_cursor.c"), .flags = no_ubsan });
     // No IndexedDB bridge here (labelle-bgfx#304): the project's Web platform
     // provider compiles it into the game, and the generated main.zig hands
     // its bindings to the engine (labelle-assembler#998).
@@ -1801,7 +1806,7 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     // to C in Debug, and emcc's link has no zig UBSan runtime to resolve
     // `__ubsan_handle_*` against.
     audio_mod.addCSourceFile(.{ .file = b.path("libs/miniaudio/miniaudio.c"), .flags = &.{ "-std=gnu99", "-fno-sanitize=undefined" } });
-    audio_mod.addCSourceFile(.{ .file = b.path("src/web_audio.c"), .flags = &.{"-fno-sanitize=undefined"} });
+    audio_mod.addCSourceFile(.{ .file = b.path("src/web_audio.c"), .flags = no_ubsan });
 
     // ── Window backend module ───────────────────────────────────────
     // No zglfw; src/window.zig comptime-selects `initWindowWasm`, which hands
@@ -1878,7 +1883,8 @@ fn buildWasm(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang
     const opt_flag = build_hook.emccOptArg(optimize, link_opt);
     if (optimize == .debug) {
         // bx's Debug memory tracking takes return addresses (#267).
-        emcc.addArgs(&.{ opt_flag, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sASSERTIONS=1", build_hook.wasm_debug_offset_converter_arg });
+        emcc.addArgs(&.{ opt_flag, "-sSAFE_HEAP=1", "-sSTACK_OVERFLOW_CHECK=1", "-sASSERTIONS=1" });
+        if (build_hook.emccHasOffsetConverter(b, em_config)) emcc.addArg(build_hook.wasm_debug_offset_converter_arg);
     } else if (optimize == .safe) {
         emcc.addArgs(&.{ opt_flag, "-sASSERTIONS=1" });
     } else {
