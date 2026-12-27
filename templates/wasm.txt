@@ -121,7 +121,7 @@ fn gameFrame() callconv(.c) void {
             g.setFullscreenAvailable(window.fullscreenAvailable());
         }
     }
-{{preview_heartbeat}}{{tick_code}}    g.tick(dt);
+{{tick_code}}    g.tick(dt);
     window.beginFrame();
     window.clearBackground(245, 245, 245, 255);
     g.render();
@@ -165,5 +165,5 @@ pub fn main() !void {
 
     g.setScreenHeight(@as(f32, @floatFromInt(screen_h)));
 
-{{preview_setup}}{{setup_code}}    emscripten_set_main_loop(&gameFrame, 0, 1); // fps=0 → requestAnimationFrame (labelle-bgfx#14); target_fps still drives the dt clamp
+{{setup_code}}    emscripten_set_main_loop(&gameFrame, 0, 1); // fps=0 → requestAnimationFrame (labelle-bgfx#14); target_fps still drives the dt clamp
 }

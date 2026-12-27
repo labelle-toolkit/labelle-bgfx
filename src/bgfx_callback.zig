@@ -50,8 +50,6 @@ const bgfx = zbgfx.bgfx;
 
 const log = std.log.scoped(.bgfx);
 const shader_cache = @import("shader_cache.zig");
-/// Socket-preview captures arrive through `screenShot` too (labelle-bgfx#288).
-const preview_readback = @import("preview_readback.zig");
 
 // ── C ABI: bgfx_callback_interface_t / bgfx_callback_vtbl_t ────────────
 //
@@ -367,30 +365,9 @@ fn screenShot(
     yflip: bool,
 ) callconv(.c) void {
     _ = _this;
+    _ = size; // the rows are walked by `pitch` and `height`
     const src: [*]const u8 = @ptrCast(data orelse return);
     if (width == 0 or height == 0) return;
-
-    // A socket-preview capture (labelle-bgfx#288), not a file: hand the pixels
-    // to the preview readback, which converts them for the engine's frame
-    // stream. Only the 8-bit formats bgfx reads backbuffers back as are
-    // understood; anything else is dropped rather than misread.
-    if (preview_readback.isCaptureRequest(std.mem.span(file_path))) {
-        const order: preview_readback.ChannelOrder = switch (format) {
-            .RGBA8 => .rgba,
-            .BGRA8 => .bgra,
-            else => {
-                // An HDR or 10-bit swapchain (RGB10A2, RGBA16F, ...): say so
-                // once rather than leave the editor's preview blank without a
-                // word (labelle-bgfx#291).
-                if (preview_readback.noteUnsupportedFormat()) {
-                    log.warn("preview: the backbuffer format {s} cannot be streamed (only RGBA8/BGRA8); the editor preview stays blank", .{@tagName(format)});
-                }
-                return;
-            },
-        };
-        preview_readback.onCapture(width, height, pitch, order, src[0..size], yflip);
-        return;
-    }
 
     const swap = needsChannelSwap(format);
 

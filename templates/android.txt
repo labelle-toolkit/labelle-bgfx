@@ -338,7 +338,7 @@ fn gameInit() callconv(.c) void {
         };
     }
 
-{{preview_setup}}{{init_code}}
+{{init_code}}
     // Start the screenshot delay clock HERE, after the project's setup and
     // scene load have run — not before them. Scene/plugin init on a device is
     // slow (asset upload), and a baseline taken ahead of it
@@ -396,7 +396,7 @@ fn gameFrame() callconv(.c) void {
     // can change (rotation, pause/resume).
     BackendGfxType.setScreenSize(window.width(), window.height());
     BackendGfxType.setDesignSize(@intCast(screen_w), @intCast(screen_h));
-{{preview_heartbeat}}{{tick_code}}    g.tick(dt);
+{{tick_code}}    g.tick(dt);
 
     window.beginFrame();
     window.clearBackground(245, 245, 245, 255);

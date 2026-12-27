@@ -94,7 +94,7 @@ const BackendGfxType = @import("backend_gfx");
 
     g.setScreenHeight(@as(f32, @floatFromInt(screen_h)));
 
-{{preview_setup}}{{setup_code}}
+{{setup_code}}
     // Screenshot capture request (labelle-cli#227). Reads
     // `LABELLE_SCREENSHOT_PATH` once on startup; null when the env var is
     // absent, so the per-frame check below collapses to a `null` test on
@@ -189,7 +189,7 @@ const BackendGfxType = @import("backend_gfx");
         // configured default. Per-frame is cheap and survives resizes.
         BackendGfxType.setScreenSize(window.width(), window.height());
         BackendGfxType.setDesignSize(@intCast(screen_w), @intCast(screen_h));
-{{preview_heartbeat}}{{tick_code}}        g.tick(dt);
+{{tick_code}}        g.tick(dt);
 
         window.beginFrame();
         window.clearBackground(245, 245, 245, 255);
@@ -236,11 +236,7 @@ const BackendGfxType = @import("backend_gfx");
             };
         }
 
-        // Socket-preview frame readback (labelle-bgfx#288): filled by the
-        // assembler when the manifest declares `.preview_readback`, empty
-        // otherwise. It runs `window.preview_pbo.frame()`, which publishes the
-        // last captured frame and asks `endFrame` to capture this one.
-{{preview_readback}}        window.endFrame();
+        window.endFrame();
 
         // Surfaceless capture, past the swap (see rationale above). Gated so the
         // template stays compatible with bgfx backends predating `captureHeadless`.
