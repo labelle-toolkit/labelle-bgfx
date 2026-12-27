@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x9cd73c2cb5d6d1eb,
     .name = .labelle_bgfx,
-    .version = "0.63.0",
+    .version = "0.63.1",
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         // No labelle-web pin: browser persistence comes from the project's Web
@@ -138,8 +138,8 @@
         // sub-packages above. The generated app build must also wire this dep
         // onto the `audio` module (see CLAUDE notes / report).
         .labelle_audio = .{
-            .url = "https://github.com/labelle-toolkit/labelle-audio/archive/refs/tags/v0.7.0.tar.gz",
-            .hash = "labelle_audio-0.7.0-QQRmYELHCACiVWPzRkz1YHi_w9PKmMko3J6pHmUMXnzh",
+            .url = "https://github.com/labelle-toolkit/labelle-audio/archive/refs/tags/v0.7.1.tar.gz",
+            .hash = "labelle_audio-0.7.1-QQRmYAPHCADoquBlADpCibDzVhtB-wqiIbmTsTjlQtn3",
         },
         // Emscripten SDK (bgfx-wasm epic labelle-bgfx#8). Provides `emcc` (the
         // WASM link step in `backend.hook.zig`'s wasm `post_wire`) and the
@@ -160,8 +160,10 @@
             .hash = "labelle_gfx-3.0.0-nMpCPJtPDwDwQfCkZ6QiupDnKuu5CriichBEnMK4w0aO",
         },
         .translate_c = .{
-            .url = "git+https://codeberg.org/ziglang/translate-c?ref=zig-0.17.x#cfac21f3199b2b02ce3fd7db652aa456421fe4ab",
-            .hash = "translate_c-2.0.2-Q_BUWvBNBwDnyehSiuAJmdFcMYHYGA-Jc3KiYdrV2Dqx",
+            // labelle-toolkit's GitHub copy: Codeberg outages stopped builds
+            // (labelle-bgfx#351).
+            .url = "https://github.com/labelle-toolkit/translate-c/archive/c5ce4bc3be9f561ed060446b2ac71d9240f98bf9.tar.gz",
+            .hash = "translate_c-2.0.2-Q_BUWkpOBwDvhCO5FSuzbR31oMvHiyC2t-lnYWxjnKyK",
         },
     },
     .paths = .{
