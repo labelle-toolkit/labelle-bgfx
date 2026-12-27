@@ -365,6 +365,7 @@ fn screenShot(
     yflip: bool,
 ) callconv(.c) void {
     _ = _this;
+    _ = size; // the rows are walked by `pitch` and `height`
     const src: [*]const u8 = @ptrCast(data orelse return);
     if (width == 0 or height == 0) return;
 
