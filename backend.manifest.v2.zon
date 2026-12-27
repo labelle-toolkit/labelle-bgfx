@@ -148,13 +148,6 @@
             // Empty per-platform list → inherits the base `gui_enabled`.
             .dep_options = .{},
             .package = .binary,
-            // Socket-preview frame readback (labelle-bgfx#288): `window.zig`
-            // exposes `preview_pbo` (attach / frame / deinit), so the assembler
-            // fills this template's `{{preview_readback}}` hole and wires
-            // `LABELLE_PREVIEW` frames into labelle-gui. Assemblers that predate
-            // the field skip it (the manifest parses with unknown fields
-            // ignored) and leave the hole empty.
-            .preview_readback = .window_preview_pbo,
         },
         .android = .{
             .entry = "templates/android.txt",
@@ -167,7 +160,7 @@
             // `is_bgfx_android` enum branch in the assembler). The privileged
             // `bgfx_shell` register is reserved to this manifest's `labelle.*`
             // id (assembler-side `assertLifecyclePrivilege`).
-            .lifecycle = .{ .runner_module_var = true, .imgui_dispatch = true, .android_register = .bgfx_shell },
+            .lifecycle = .{ .runner_module_var = true, .android_register = .bgfx_shell },
             // arm64/x86_64 by -Demulator/-Dandroid_arch/host — resolved by the hook
             // `resolve_target` phase BEFORE any b.dependency (design §4).
             .target = .resolved,
@@ -218,9 +211,10 @@
             // (templates/wasm.txt) — a callback, NOT the desktop generated
             // `while`. Matches labelle-wgpu's wasm entry (contrast desktop `.loop`).
             .loop_style = .callback,
-            // The generic emscripten loop. Declared because the assembler only
-            // assumes it for a project that also has the `.backend` tag.
-            .lifecycle = .{ .preview = .callback_basic },
+            // The generic emscripten loop, with every default. Declared because
+            // the assembler only assumes it for a project that also has the
+            // `.backend` tag, and refuses a callback backend without it.
+            .lifecycle = .{},
             .target = .{ .triple = "wasm32-emscripten" }, // static
             // The wasm/WebGL `bgfx` archive (compiled for wasm32-emscripten by
             // the apotema/zbgfx fork). Only `bgfx` (no glfw — zglfw is
