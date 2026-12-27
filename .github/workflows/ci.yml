@@ -25,6 +25,53 @@ jobs:
           version: 0.17.1
       - run: zig fmt --check .
 
+  # The packages in build.zig.zon, as Zig keeps them (`p/<hash>.tar.gz`, about
+  # 40 MB). Every job that builds restores them, so a pull request does not
+  # depend on the hosts being up: some come from Codeberg, not GitHub. A pull
+  # request can only read its own caches and main's, and the Android and
+  # headless jobs do not run on main, so without this they start with nothing.
+  zig-packages:
+    name: Zig packages cache
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # No Zig cache here: with `zig-pkg/` or a full cache in place, Zig does
+      # not write the archives.
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+          use-cache: false
+      - name: Cache the packages
+        id: packages
+        uses: actions/cache@v4
+        with:
+          path: .zig-cache/p
+          key: zig-packages-${{ hashFiles('build.zig.zon') }}
+          restore-keys: |
+            zig-packages-
+      - name: Fetch what is missing
+        if: steps.packages.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          export ZIG_GLOBAL_CACHE_DIR="$PWD/.zig-cache"
+          for attempt in 1 2 3; do
+            if zig build --fetch=all; then break; fi
+            if [ "$attempt" = 3 ]; then echo "FAIL: could not fetch the packages"; exit 1; fi
+            sleep 20
+          done
+          # Drop archives that build.zig.zon no longer names (restored from an
+          # older key), and check that none is missing.
+          for archive in .zig-cache/p/*.tar.gz; do
+            [ -d "zig-pkg/$(basename "$archive" .tar.gz)" ] || rm "$archive"
+          done
+          for package in zig-pkg/*/; do
+            test -f ".zig-cache/p/$(basename "$package").tar.gz"
+          done
+          ls -l .zig-cache/p
+
   emcc-cache:
     name: Emscripten cache (${{ matrix.os }})
     strategy:
@@ -74,6 +121,13 @@ jobs:
           key: bgfx-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
           restore-keys: |
             bgfx-${{ runner.os }}-
+      - name: Restore the Zig packages (zig-packages job)
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-cache/p
+          key: zig-packages-${{ hashFiles('build.zig.zon') }}
+          restore-keys: |
+            zig-packages-
       - name: Build + test
         run: zig build test --summary all
       # labelle-web's shell at the commit the wasm-example page matches
@@ -330,6 +384,14 @@ jobs:
           restore-keys: |
             bgfx-android-
 
+      - name: Restore the Zig packages (zig-packages job)
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-cache/p
+          key: zig-packages-${{ hashFiles('labelle-bgfx/build.zig.zon') }}
+          restore-keys: |
+            zig-packages-
+
       - name: Provision the pinned Linux assembler
         run: |
           set -euo pipefail
@@ -565,6 +627,13 @@ jobs:
           key: bgfx-wasm-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
           restore-keys: |
             bgfx-wasm-${{ runner.os }}-
+      - name: Restore the Zig packages (zig-packages job)
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-cache/p
+          key: zig-packages-${{ hashFiles('build.zig.zon') }}
+          restore-keys: |
+            zig-packages-
       # EMSDK unset: this job pins the FALLBACK (the emsdk Zig package).
       # `-Demsdk_expect=package` fails the configure if any other source was
       # chosen (#159); the external-EMSDK path has its own job below.
@@ -750,6 +819,13 @@ jobs:
           key: bgfx-wasm-ext-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
           restore-keys: |
             bgfx-wasm-ext-${{ runner.os }}-
+      - name: Restore the Zig packages (zig-packages job)
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-cache/p
+          key: zig-packages-${{ hashFiles('build.zig.zon') }}
+          restore-keys: |
+            zig-packages-
       - name: The source gate is not vacuous (expect=package must fail)
         run: |
           set -uo pipefail
@@ -904,6 +980,13 @@ jobs:
           key: bgfx-headless-${{ runner.os }}-${{ hashFiles('build.zig.zon') }}
           restore-keys: |
             bgfx-headless-${{ runner.os }}-
+      - name: Restore the Zig packages (zig-packages job)
+        uses: actions/cache/restore@v4
+        with:
+          path: .zig-cache/p
+          key: zig-packages-${{ hashFiles('build.zig.zon') }}
+          restore-keys: |
+            zig-packages-
       - name: Vulkan device summary (lavapipe expected, no display)
         env:
           DISPLAY: ""
